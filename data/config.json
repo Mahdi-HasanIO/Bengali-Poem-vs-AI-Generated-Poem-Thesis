@@ -1,0 +1,20 @@
+{
+ "study_open": true,
+ "data_is_demo": true,
+ "consent_version": "v1-2026-12",
+ "pairs_page1": 4,
+ "pairs_page2": 8,
+ "page1_per_type": 2,
+ "per_type_total": 6,
+ "cap_per_pair": 6,
+ "max_per_llm": 2,
+ "reservation_hours": 2,
+ "attention_rule": "PROVISIONAL: pass if stars on the broken side <= 2 AND preferred is the non-broken side",
+ "targets": {
+  "minimum": 100,
+  "target": 130,
+  "maximum": 150
+ },
+ "id_min_length": 5,
+ "id_max_length": 20
+}

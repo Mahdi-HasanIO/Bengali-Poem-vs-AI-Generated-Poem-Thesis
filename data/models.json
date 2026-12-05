@@ -1,0 +1,82 @@
+[
+ {
+  "model_id": "LLM_01",
+  "repo_id": "google/gemma-4-E2B-it",
+  "llm_type": "Multilingual",
+  "family": "Gemma",
+  "params_claimed": "5.1B total (2.3B effective)",
+  "license": "apache-2.0"
+ },
+ {
+  "model_id": "LLM_02",
+  "repo_id": "CohereLabs/tiny-aya-global",
+  "llm_type": "Multilingual",
+  "family": "Aya",
+  "params_claimed": "~3.35B",
+  "license": "cc-by-nc-4.0"
+ },
+ {
+  "model_id": "LLM_03",
+  "repo_id": "CohereLabs/tiny-aya-fire",
+  "llm_type": "Multilingual",
+  "family": "Aya",
+  "params_claimed": "~3.35B",
+  "license": "cc-by-nc-4.0"
+ },
+ {
+  "model_id": "LLM_04",
+  "repo_id": "md-nishat-008/TigerLLM-12B-it",
+  "llm_type": "Bangla-specific",
+  "family": "TigerLLM",
+  "params_claimed": "12B",
+  "license": "cc-by-4.0"
+ },
+ {
+  "model_id": "LLM_05",
+  "repo_id": "Privoid-ai/Privoid-Bangla-SSC-Mobile",
+  "llm_type": "Bangla-specific",
+  "family": "Privoid",
+  "params_claimed": "5B",
+  "license": "cc-by-nc-4.0"
+ },
+ {
+  "model_id": "LLM_06",
+  "repo_id": "alphaedge-ai/gemma-3-4b-it-ben-32768",
+  "llm_type": "Bangla-specific",
+  "family": "Gemma",
+  "params_claimed": "4B",
+  "license": "gemma"
+ },
+ {
+  "model_id": "LLM_07",
+  "repo_id": "emonHasan01/BanglaGPT-Pro",
+  "llm_type": "Bangla-specific",
+  "family": "BanglaGPT",
+  "params_claimed": "1B",
+  "license": "gemma"
+ },
+ {
+  "model_id": "LLM_08",
+  "repo_id": "Qwen/Qwen3-8B",
+  "llm_type": "Multilingual",
+  "family": "Qwen",
+  "params_claimed": "8B",
+  "license": "apache-2.0"
+ },
+ {
+  "model_id": "LLM_09",
+  "repo_id": "Qwen/Qwen3-4B",
+  "llm_type": "Multilingual",
+  "family": "Qwen",
+  "params_claimed": "4B",
+  "license": "apache-2.0"
+ },
+ {
+  "model_id": "LLM_10",
+  "repo_id": "md-nishat-008/TigerLLM-1B-it",
+  "llm_type": "Bangla-specific",
+  "family": "TigerLLM",
+  "params_claimed": "1B",
+  "license": "cc-by-4.0"
+ }
+]

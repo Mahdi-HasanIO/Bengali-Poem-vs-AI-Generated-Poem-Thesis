@@ -1,0 +1,38 @@
+{
+ "universities": [
+  {
+   "code": "leading",
+   "label": "Leading University"
+  },
+  {
+   "code": "metropolitan",
+   "label": "Metropolitan University"
+  },
+  {
+   "code": "sust",
+   "label": "Shahjalal University of Science and Technology (SUST)"
+  },
+  {
+   "code": "other",
+   "label": "Other"
+  }
+ ],
+ "departments": [
+  {
+   "code": "cse",
+   "label": "Computer Science and Engineering (CSE)"
+  },
+  {
+   "code": "eee",
+   "label": "Electrical and Electronic Engineering (EEE)"
+  },
+  {
+   "code": "english",
+   "label": "English"
+  },
+  {
+   "code": "other",
+   "label": "Other"
+  }
+ ]
+}

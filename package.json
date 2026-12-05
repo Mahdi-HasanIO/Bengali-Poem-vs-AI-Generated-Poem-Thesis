@@ -1,0 +1,45 @@
+{
+  "name": "bangla-poetry-study",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "dev:emu": "firebase emulators:exec --project demo-bangla-poetry --only firestore,auth \"FIREBASE_PROJECT_ID=demo-bangla-poetry NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 npm run seed-config && next dev\"",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "test": "vitest run tests/unit",
+    "test:int": "firebase emulators:exec --project demo-bangla-poetry --only firestore,auth \"npx vitest run --no-file-parallelism tests/integration\"",
+    "test:e2e": "firebase emulators:exec --project demo-bangla-poetry --only firestore,auth \"FIREBASE_PROJECT_ID=demo-bangla-poetry NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 npm run seed-config && npx playwright test\"",
+    "validate-data": "tsx --conditions=react-server scripts/validate-data.ts",
+    "seed-config": "tsx --conditions=react-server scripts/seed-config.ts",
+    "simulate": "tsx --conditions=react-server scripts/simulate.ts",
+    "backup": "tsx --conditions=react-server scripts/backup.ts",
+    "restore-to-emulator": "tsx --conditions=react-server scripts/restore-to-emulator.ts",
+    "add-test-admin": "tsx --conditions=react-server scripts/add-test-admin.ts",
+    "reset-study-data": "tsx --conditions=react-server scripts/reset-study-data.ts",
+    "finalize-study": "tsx --conditions=react-server scripts/finalize-study.ts"
+  },
+  "dependencies": {
+    "firebase": "13.4.0",
+    "firebase-admin": "14.5.1",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.16.0",
+    "eslint-config-next": "16.5.0",
+    "firebase-tools": "15.38.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
