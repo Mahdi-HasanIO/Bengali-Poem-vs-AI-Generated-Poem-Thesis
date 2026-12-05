@@ -14,7 +14,7 @@ Follow these steps in order to deploy and operate the Bangla Poetry Reader Study
 ## 2. Firebase Authentication
 1. Open **Build → Authentication → Get started → Sign-in method**.
 2. Enable the **Google** provider and set a project support email.
-3. Under **Authentication → Settings → Authorized domains**, add your Vercel production domain (and preview domain if testing previews).
+3. Under **Authentication → Settings → Authorized domains**, add your Vercel production domain (for example `bengali-poem-vs-ai-generated-poem-t.vercel.app`, and any preview domain if testing previews) to avoid `auth/unauthorized-domain`.
 
 ## 3. Service account key
 1. Open **Project settings → Service accounts → Generate new private key**.

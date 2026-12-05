@@ -17,6 +17,15 @@ import { FormCard, PrimaryButton } from "@/components/form";
 
 let emulatorConnected = false;
 
+function formatAuthError(err: unknown): string {
+  const code = (err as { code?: string } | null)?.code;
+  if (code === "auth/unauthorized-domain") {
+    const host = typeof window !== "undefined" ? window.location.hostname : "this domain";
+    return `Domain "${host}" is not authorized for Firebase sign-in. Add it under Firebase Authentication → Settings → Authorized domains.`;
+  }
+  return err instanceof Error ? err.message : "Sign-in failed.";
+}
+
 interface FirebaseWebConfig {
   apiKey: string;
   authDomain: string;
@@ -68,7 +77,11 @@ export function AdminLoginClient({
       }
 
       await signOut(auth).catch(() => {});
-      setError("This Google account does not have admin access.");
+      if (res.status >= 500) {
+        setError("Sign-in failed on the server. Please check server configuration and try again.");
+      } else {
+        setError("This Google account does not have admin access.");
+      }
     },
     [router]
   );
@@ -85,7 +98,7 @@ export function AdminLoginClient({
       })
       .catch((err) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : "Sign-in failed.");
+        setError(formatAuthError(err));
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -116,7 +129,7 @@ export function AdminLoginClient({
         await signInWithRedirect(auth, provider);
         return;
       }
-      setError(err instanceof Error ? err.message : "Sign-in failed.");
+      setError(formatAuthError(err));
     } finally {
       setBusy(false);
     }
