@@ -2,15 +2,13 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  FormCard,
-  HeaderCard,
-  LinearScale,
-  PrimaryButton,
-  QuestionCard,
-  RadioGroup,
-  TextAnswer,
-} from "@/components/form";
+import { FormCard } from "@/components/form/FormCard";
+import { HeaderCard } from "@/components/form/HeaderCard";
+import { LinearScale } from "@/components/form/LinearScale";
+import { PrimaryButton } from "@/components/form/PrimaryButton";
+import { QuestionCard } from "@/components/form/QuestionCard";
+import { RadioGroup } from "@/components/form/RadioGroup";
+import { TextAnswer } from "@/components/form/TextAnswer";
 
 const PRIVACY_HINT = "Please do not write your name, phone number or email here.";
 
@@ -77,25 +75,33 @@ export function AboutYouForm() {
 
     setSubmitting(true);
     try {
-      const res = await fetch("/api/background", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          age_band: ageBand,
-          education_level: educationLevel,
-          lit_background: litBackground === "yes",
-          lit_description: litBackground === "yes" ? litDescription.trim() : "",
-          bangla_reading: banglaReading,
-          poetry_reading: poetryReading,
-          poetry_writing: poetryWriting,
-          ai_use: aiUse,
-          first_language: firstLanguage,
-          first_language_other:
-            firstLanguage === "other" ? firstLanguageOther.trim() : "",
-          gender: gender ?? null,
-          participated_before: participatedBefore,
-        }),
+      const body = JSON.stringify({
+        age_band: ageBand,
+        education_level: educationLevel,
+        lit_background: litBackground === "yes",
+        lit_description: litBackground === "yes" ? litDescription.trim() : "",
+        bangla_reading: banglaReading,
+        poetry_reading: poetryReading,
+        poetry_writing: poetryWriting,
+        ai_use: aiUse,
+        first_language: firstLanguage,
+        first_language_other: firstLanguage === "other" ? firstLanguageOther.trim() : "",
+        gender: gender ?? null,
+        participated_before: participatedBefore,
       });
+      const postBackground = (payload: string) =>
+        fetch("/api/background", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: payload,
+        });
+      // POST /api/background is idempotent; when the server reports BUSY (many people
+      // starting at the same moment) the request is repeated a few times with a pause.
+      let res = await postBackground(body);
+      for (let retry = 0; retry < 4 && res.status === 503; retry++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000 + Math.random() * 2000));
+        res = await postBackground(body);
+      }
 
       if (res.ok) {
         router.replace("/pair/0");
@@ -120,6 +126,10 @@ export function AboutYouForm() {
         return;
       }
 
+      if (data?.error === "BUSY") {
+        setFormError("Many people are starting at the same moment. Please press Next again in a few seconds.");
+        return;
+      }
       setFormError("Your answers could not be saved. Please try again.");
     } catch {
       setFormError("Your answers could not be saved. Please try again.");
@@ -408,8 +418,13 @@ export function AboutYouForm() {
       )}
 
       <div className="actions-bar">
-        <PrimaryButton type="submit" disabled={submitting}>
-          {submitting ? "Preparing your poems..." : "Next"}
+        <PrimaryButton
+          type="submit"
+          disabled={submitting}
+          loading={submitting}
+          loadingLabel="Saving..."
+        >
+          Next
         </PrimaryButton>
       </div>
     </form>

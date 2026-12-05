@@ -1,7 +1,8 @@
 import "server-only";
 import type { Timestamp } from "firebase-admin/firestore";
 import type { LlmType, Side } from "@/lib/study/assign";
-import type { RaterAggData } from "@/lib/study/release";
+import type { FamiliarWithDist, RaterAggData, Scale5Dist } from "@/lib/study/release";
+import type { SummaryAnswersDist } from "@/lib/study/summary";
 
 export type DeviceType = "mobile" | "tablet" | "desktop";
 export type BrowserFamily = "Chrome" | "Safari" | "Firefox" | "Edge" | "Samsung" | "Other";
@@ -55,6 +56,20 @@ export interface SummaryDoc {
   >;
   by_llm: Record<string, number>;
   by_poet: Record<string, number>;
+  answers?: SummaryAnswersDist;
+  poetry_reading?: Scale5Dist;
+  poet_familiarity?: Record<string, Scale5Dist>;
+  stars_ai_dist?: Scale5Dist;
+  stars_real_dist?: Scale5Dist;
+  confidence_dist?: Scale5Dist;
+  preferred_ai?: number;
+  familiar_with?: FamiliarWithDist;
+  free_text_counts?: {
+    decision_reason: number;
+    comment: number;
+  };
+  recent_decision_reasons?: string[];
+  recent_comments?: string[];
   updated_at: Timestamp;
 }
 
@@ -129,6 +144,13 @@ export interface RaterDoc {
   comment: string | null;
   attention_passed: boolean | null;
   thanked_at: Timestamp | null;
+  /** Server time of the last saved pair answer; lower bound for the next pair's shown_at. Internal, not exported. */
+  last_submitted_at?: Timestamp | null;
+  /** Idempotency key of the last saved pair answer and its display order (a retry returns the same result). Internal. */
+  last_submit_id?: string | null;
+  last_submit_order?: number | null;
+  /** Idempotency key of the saved finish request. Internal. */
+  finish_submit_id?: string | null;
 }
 
 export interface ResponseDoc {
@@ -181,7 +203,10 @@ export interface AdminAuditDoc {
     | "add_admin"
     | "remove_admin"
     | "set_study_open"
-    | "run_expiry";
+    | "run_expiry"
+    | "exclude_raters"
+    | "restore_raters"
+    | "delete_rater";
   detail: string;
 }
 

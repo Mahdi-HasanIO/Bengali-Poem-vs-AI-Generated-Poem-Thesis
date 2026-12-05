@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { FormCard, HeaderCard, MessageCard } from "@/components/form";
+import { FormCard } from "@/components/form/FormCard";
+import { HeaderCard } from "@/components/form/HeaderCard";
+import { MessageCard } from "@/components/form/MessageCard";
 import { resolveWelcomeState } from "@/lib/auth/rater-guard";
 import { getConsent } from "@/lib/data";
 

@@ -2,12 +2,10 @@
 
 import { Fragment, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  CheckboxGroup,
-  FormCard,
-  PrimaryButton,
-  QuestionCard,
-} from "@/components/form";
+import { CheckboxGroup } from "@/components/form/CheckboxGroup";
+import { FormCard } from "@/components/form/FormCard";
+import { PrimaryButton } from "@/components/form/PrimaryButton";
+import { QuestionCard } from "@/components/form/QuestionCard";
 
 function DraftHighlightedText({
   text,
@@ -136,8 +134,13 @@ export function ConsentForm({
       </QuestionCard>
 
       <div className="actions-bar">
-        <PrimaryButton type="submit" disabled={!allChecked || submitting}>
-          {submitting ? "Starting..." : "I agree, continue"}
+        <PrimaryButton
+          type="submit"
+          disabled={!allChecked || submitting}
+          loading={submitting}
+          loadingLabel="Saving..."
+        >
+          I agree, continue
         </PrimaryButton>
       </div>
     </form>

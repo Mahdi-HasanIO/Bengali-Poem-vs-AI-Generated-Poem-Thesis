@@ -16,7 +16,10 @@ import {
 
 export const runtime = "nodejs";
 
+const SubmitIdSchema = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
+
 const ResponseBodySchema = z.object({
+  submit_id: SubmitIdSchema.optional(),
   display_order: z.number().int().min(0).max(13),
   answers: z.object({
     stars_A: z.number().int().min(1).max(5),
@@ -27,6 +30,7 @@ const ResponseBodySchema = z.object({
     familiar_with: z.enum(["none", "A", "B", "both"]),
   }),
   timing: z.object({
+    ms_since_shown: z.number().finite().min(0).max(30 * 24 * 3600 * 1000).optional(),
     ms_to_first_answer: z.number().finite().min(0),
     active_ms: z.number().finite().min(0),
     hidden_ms: z.number().finite().min(0),
@@ -67,6 +71,7 @@ export async function POST(request: NextRequest) {
         nowMs,
         reservationHours: config.reservation_hours,
         getPairById,
+        submitId: parsed.submit_id,
       });
     } catch (err) {
       if (err instanceof StudyError && err.code === "SESSION_EXPIRED") {

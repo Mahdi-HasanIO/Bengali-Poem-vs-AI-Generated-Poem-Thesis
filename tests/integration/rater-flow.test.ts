@@ -827,4 +827,117 @@ describe("rater API integration (Firestore emulator)", () => {
     expect(closedConsent.status).toBe(423);
     expect((await closedConsent.json()).error).toBe("STUDY_CLOSED");
   });
+  it("saves a retried answer and a retried finish exactly once (idempotency keys)", async () => {
+    const { header: cookie, raterId } = await createConsentedAndEligibleRater("221-115-901");
+    expect(
+      (await postBackground(makeReq("/api/background", { method: "POST", cookie, body: VALID_BACKGROUND })))
+        .status
+    ).toBe(200);
+
+    const answerBody = (n: number, submitId: string, starsA = 3) => ({
+      submit_id: submitId,
+      display_order: n,
+      answers: { stars_A: starsA, stars_B: 2, preferred: "A", human_guess: "B", confidence: 4, familiar_with: "none" },
+      timing: { ms_since_shown: 5000, ms_to_first_answer: 800, active_ms: 4000, hidden_ms: 0, tab_hidden_count: 0, answer_changes: 0 },
+    });
+
+    for (let n = 0; n <= 13; n++) {
+      const key = `retry-key-${String(n).padStart(2, "0")}`;
+      const first = await postResponse(makeReq("/api/response", { method: "POST", cookie, body: answerBody(n, key) }));
+      expect(first.status).toBe(200);
+      const firstJson = await first.json();
+      // Same key again (reply lost, double tap): same result, nothing written twice.
+      const again = await postResponse(makeReq("/api/response", { method: "POST", cookie, body: answerBody(n, key, 5) }));
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual(firstJson);
+      // Another tab with a different key for the answered pair: still rejected.
+      if (n === 5) {
+        const other = await postResponse(
+          makeReq("/api/response", { method: "POST", cookie, body: answerBody(n, "other-tab-key-05") })
+        );
+        expect(other.status).toBe(409);
+      }
+    }
+
+    const respSnap = await getDb().collection("responses").where("rater_id", "==", raterId).get();
+    expect(respSnap.size).toBe(13);
+    // The first answer is the stored one (stars_A 3, not the retried 5).
+    expect(respSnap.docs.every((d) => d.data().stars_A === 3)).toBe(true);
+    const raterMid = (await raterRef(raterId).get()).data()!;
+    expect(raterMid.agg.n).toBe(12);
+    expect(raterMid.current_position).toBe(14);
+
+    const fam = Object.fromEntries(getPoetNames().map((p) => [p, 2]));
+    const finishBody = { submit_id: "finish-key-0001", poet_familiarity: fam, decision_reason: "Rhythm", comment: "" };
+    const summaryBefore = (await summaryRef().get()).data()!;
+    const f1 = await postFinish(makeReq("/api/finish", { method: "POST", cookie, body: finishBody }));
+    expect(f1.status).toBe(200);
+    const f2 = await postFinish(makeReq("/api/finish", { method: "POST", cookie, body: finishBody }));
+    expect(f2.status).toBe(200);
+    const f3 = await postFinish(
+      makeReq("/api/finish", { method: "POST", cookie, body: { ...finishBody, submit_id: "another-finish-01" } })
+    );
+    expect(f3.status).toBe(409);
+    const summaryAfter = (await summaryRef().get()).data()!;
+    expect(summaryAfter.complete - summaryBefore.complete).toBe(1);
+    expect(summaryAfter.responses_complete - summaryBefore.responses_complete).toBe(12);
+    expect(summaryAfter.in_progress - summaryBefore.in_progress).toBe(-1);
+  });
+
+  it("assigns 20 raters who submit About you at the same moment without failures or cap overruns", async () => {
+    // Pairs of 14 poems have one free slot left and are first in line for page 1
+    // (page1 = 0), so simultaneous assignments compete for the same last slots.
+    const pairs = getPairs();
+    const openPoems = new Set(pairs.map((p) => p.poem_id).sort().slice(0, 14));
+    const coveragePairs: Record<string, { page1: number; total: number }> = {};
+    for (const p of pairs) {
+      coveragePairs[p.pair_id] = openPoems.has(p.poem_id) ? { page1: 0, total: 5 } : { page1: 1, total: 0 };
+    }
+    await coverageRef().update({ pairs: coveragePairs });
+    const before = (await coverageRef().get()).data()!.pairs;
+
+    const raters = [];
+    for (let i = 0; i < 20; i++) {
+      raters.push(await createConsentedAndEligibleRater(`BURST-${String(i).padStart(4, "0")}`));
+    }
+    const results = await Promise.all(
+      raters.map((r) =>
+        postBackground(makeReq("/api/background", { method: "POST", cookie: r.header, body: VALID_BACKGROUND }))
+      )
+    );
+    const statuses = results.map((r) => r.status);
+    // Every request ends in an assignment or a clean "no eligible pairs left" — never a 5xx contention error.
+    expect(statuses.every((st) => st === 200 || st === 500)).toBe(true);
+    for (const res of results) {
+      if (res.status === 500) expect((await res.json()).error).toBe("ASSIGNMENT_FAILED");
+    }
+    expect(statuses.filter((st) => st === 200).length).toBeGreaterThan(0);
+
+    // Coverage equals before + a recount of the new assignments; no pair above the cap.
+    const after = (await coverageRef().get()).data()!.pairs;
+    const added: Record<string, { page1: number; total: number }> = {};
+    for (const r of raters) {
+      const doc = (await raterRef(r.raterId).get()).data()!;
+      const items: StudyAssignmentItem[] = doc.assignments.map((a) => ({
+        display_order: a.display_order, type: a.type, pair_id: a.pair_id, item_id: a.item_id,
+        page_type: a.page_type, ai_position: a.ai_position, reserved_at: null, released_at: null,
+        answered: a.answered, shown_at: null,
+      }));
+      if (items.length > 0) {
+        expect(checkInvariants(items, getPairsByIdMap(), getDefaultConfig()).ok).toBe(true);
+      }
+      for (const a of doc.assignments) {
+        if (a.type !== "study" || !a.pair_id) continue;
+        const e = (added[a.pair_id] ??= { page1: 0, total: 0 });
+        e.total += 1;
+        if (a.page_type === 1) e.page1 += 1;
+      }
+    }
+    for (const p of pairs) {
+      const expTotal = before[p.pair_id]!.total + (added[p.pair_id]?.total ?? 0);
+      const expPage1 = before[p.pair_id]!.page1 + (added[p.pair_id]?.page1 ?? 0);
+      expect(after[p.pair_id]).toEqual({ page1: expPage1, total: expTotal });
+      expect(after[p.pair_id]!.total).toBeLessThanOrEqual(6);
+    }
+  });
 });

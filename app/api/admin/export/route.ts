@@ -7,7 +7,7 @@ import {
   fetchAllResponsesForExport,
   fetchRatersForExport,
   getCoverage,
-  getStudyConfig,
+  getStudyConfigFresh,
   releaseAllExpiredRaters,
   writeAdminAudit,
 } from "@/lib/db";
@@ -49,7 +49,7 @@ export async function GET(request: NextRequest) {
     const rawExcludeTest = sp.get("excludeTest");
     const excludeTest = rawExcludeTest === "1" || rawExcludeTest === "true";
 
-    const config = await getStudyConfig();
+    const config = await getStudyConfigFresh();
     const nowMs = Date.now();
     await releaseAllExpiredRaters(nowMs, config.reservation_hours);
 

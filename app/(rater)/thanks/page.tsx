@@ -1,5 +1,6 @@
-import { MessageCard } from "@/components/form";
+import { MessageCard } from "@/components/form/MessageCard";
 import { requireRaterStep } from "@/lib/auth/rater-guard";
+import { THANK_YOU_MESSAGE } from "@/lib/study/copy";
 
 export const dynamic = "force-dynamic";
 
@@ -8,7 +9,7 @@ export default async function ThanksPage() {
 
   return (
     <main className="study-shell">
-      <MessageCard message="Thank you for taking part. Your answers have been saved. You can close this page now." />
+      <MessageCard message={THANK_YOU_MESSAGE} />
     </main>
   );
 }

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
@@ -6,6 +8,7 @@ import { getFirestore } from "firebase-admin/firestore";
 
 const PROJECT_ID = "demo-bangla-poetry";
 const SUPERADMIN_EMAIL = "superadmin@example.com";
+const SCREENSHOTS_DIR = path.join(process.cwd(), "docs", "screenshots");
 
 function getEmulatorDb() {
   const host = process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080";
@@ -62,7 +65,11 @@ async function signInViaAuthEmulatorPopup(page: Page, email: string) {
   await popup.locator("#sign-in").click();
 }
 
-async function createSampleCompletedRater(page: Page) {
+async function createSampleCompletedRater(
+  page: Page,
+  studentId = "ADMIN-E2E-001",
+  decisionReason = "Rhythm and imagery"
+) {
   const ctx = await page.context().browser()!.newContext({
     viewport: { width: 360, height: 800 },
   });
@@ -80,7 +87,7 @@ async function createSampleCompletedRater(page: Page) {
 
   await p.locator("#university-select").selectOption("metropolitan");
   await p.locator("#department-select").selectOption("cse");
-  await p.locator("#student-id-input").fill("ADMIN-E2E-001");
+  await p.locator("#student-id-input").fill(studentId);
   await p.getByRole("button", { name: "Next" }).click();
   await expect(p).toHaveURL(/\/about-you$/);
 
@@ -117,6 +124,7 @@ async function createSampleCompletedRater(page: Page) {
   ]) {
     await p.getByLabel(`${poet}: 3`).check();
   }
+  await p.locator("#decision-reason-input").fill(decisionReason);
   await p.getByRole("button", { name: "Submit" }).click();
   await expect(p).toHaveURL(/\/thanks$/);
   await ctx.close();
@@ -125,6 +133,7 @@ async function createSampleCompletedRater(page: Page) {
 
 test.describe("Admin UI E2E (Auth + Firestore emulators, axe)", () => {
   test.beforeEach(async () => {
+    fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
     await clearAndSeedAll();
   });
 
@@ -141,7 +150,16 @@ test.describe("Admin UI E2E (Auth + Firestore emulators, axe)", () => {
     });
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
-    const sampleRaterId = await createSampleCompletedRater(page);
+    const sampleRaterId = await createSampleCompletedRater(
+      page,
+      "ADMIN-E2E-001",
+      "Rhythm and imagery"
+    );
+    const secondRaterId = await createSampleCompletedRater(
+      page,
+      "ADMIN-E2E-002",
+      "Bengali metre and tone"
+    );
 
     // 1. Unauthenticated /admin redirects to /admin/login
     await page.goto("/admin");
@@ -164,8 +182,99 @@ test.describe("Admin UI E2E (Auth + Firestore emulators, axe)", () => {
     await expect(page).toHaveURL(/\/admin$/);
     await expect(page.getByText(`${SUPERADMIN_EMAIL} (superadmin)`)).toBeVisible();
     await expect(page.getByText("Demo data")).toBeVisible();
-    await expect(page.getByText("Preview, not results")).toBeVisible();
-    await assertAxeClean(page, "admin-overview");
+    await expect(page.getByRole("heading", { name: "2 responses" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Download" })).toBeVisible();
+    await expect(page.getByText("Preview, not results").first()).toBeVisible();
+
+    // Summary tab has pie and bar charts + free-text quotes
+    await expect(page.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Question" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Individual" })).toBeVisible();
+    expect(await page.locator("svg.chart-pie-svg").count()).toBeGreaterThanOrEqual(1);
+    expect(await page.locator("svg.chart-bar-svg").count()).toBeGreaterThanOrEqual(1);
+    await expect(page.getByText("Bengali metre and tone")).toBeVisible();
+
+    // Accepting responses switch with confirmation dialog
+    const acceptSwitch = page.getByRole("switch", { name: "Accepting responses" });
+    await expect(acceptSwitch).toHaveAttribute("aria-checked", "true");
+    await acceptSwitch.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("dialog").getByRole("button", { name: "Close study" }).click();
+    await expect(acceptSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByText("Closed", { exact: true })).toBeVisible();
+    // Participants see the change at once (the cached study config is invalidated by the switch).
+    const participantCtx = await browser.newContext();
+    const participantPage = await participantCtx.newPage();
+    await participantPage.goto("/");
+    await expect(participantPage.getByText("This study is closed.")).toBeVisible();
+    await acceptSwitch.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Open study" }).click();
+    await expect(acceptSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByText("Open", { exact: true })).toBeVisible();
+    await participantPage.goto("/");
+    await expect(participantPage.getByText("This study is closed.")).toHaveCount(0);
+    await participantCtx.close();
+
+    await expect(page.getByRole("button", { name: /delete all/i })).toHaveCount(0);
+    await assertAxeClean(page, "admin-overview-summary");
+
+    // Capture 1280px and 360px screenshots of Overview
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, "09-admin-overview-1280.png"),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 360, height: 800 });
+    const mobileOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    expect(mobileOverflow.scrollWidth).toBeLessThanOrEqual(mobileOverflow.innerWidth);
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, "09-admin-overview-360.png"),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Question tab: dropdown + chart + paginated answers
+    await page.getByRole("tab", { name: "Question" }).click();
+    await expect(page.getByLabel("Select a question")).toBeVisible();
+    await expect(page.getByText("Individual answers (20 per page, newest first)")).toBeVisible();
+    await expect(page.getByText("Metropolitan University").first()).toBeVisible();
+    await page.getByLabel("Select a question").selectOption("decision_reason");
+    await expect(page.getByText("Bengali metre and tone").first()).toBeVisible();
+    await assertAxeClean(page, "admin-overview-question");
+
+    // Individual tab: 1 of 2 -> Next -> 2 of 2 -> Previous -> 1 of 2
+    await page.getByRole("tab", { name: "Individual" }).click();
+    await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(page.getByText("2 of 2", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Previous" }).click();
+    await expect(page.getByText("1 of 2", { exact: true })).toBeVisible();
+    await assertAxeClean(page, "admin-overview-individual");
+
+    // Reduced-motion check: computed transition-duration is 0s
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.getByRole("tab", { name: "Summary" }).click();
+    const durations = await page.evaluate(() => {
+      const selectors = [".admin-tab", ".admin-progress-fill", ".secondary-button", ".chart-bar-vertical"];
+      return selectors.map((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return {
+          sel,
+          transitionDuration: cs.transitionDuration,
+          animationDuration: cs.animationDuration,
+        };
+      });
+    });
+    for (const entry of durations) {
+      expect(entry).not.toBeNull();
+      expect(entry!.transitionDuration).toBe("0s");
+      expect(entry!.animationDuration).toBe("0s");
+    }
+    await page.emulateMedia({ reducedMotion: "no-preference" });
 
     // 4. Coverage page (40x10 grid + toggle + cell click)
     await page.getByRole("link", { name: "Coverage" }).click();
@@ -176,11 +285,40 @@ test.describe("Admin UI E2E (Auth + Firestore emulators, axe)", () => {
     await expect(page.getByText(/P01_LLM_01: page1 =/)).toBeVisible();
     await assertAxeClean(page, "admin-coverage");
 
-    // 5. Raters list + Rater detail + Mark as test
+    // 5. Raters list + readable labels + bulk exclude/restore + Actions menu + Rater detail
     await page.getByRole("link", { name: "Raters" }).click();
     await expect(page).toHaveURL(/\/admin\/raters$/);
     await expect(page.getByRole("link", { name: sampleRaterId })).toBeVisible();
+    await expect(page.getByText("Metropolitan University").first()).toBeVisible();
+    await expect(
+      page.getByText("Computer Science and Engineering (CSE)").first()
+    ).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Progress" })).toBeVisible();
+    await expect(page.getByText("14/14").first()).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Actions" })).toBeVisible();
     await assertAxeClean(page, "admin-raters");
+
+    // Checkbox bulk Exclude -> Restore
+    await page.getByLabel(`Select rater ${secondRaterId}`).check();
+    await expect(page.getByText("1 selected")).toBeVisible();
+    await page.getByRole("button", { name: "Exclude selected" }).click();
+    await expect(page.getByText("Excluded (test)").first()).toBeVisible();
+    await page.getByLabel(`Select rater ${secondRaterId}`).check();
+    await page.getByRole("button", { name: "Restore selected" }).click();
+    await expect(page.getByText("Excluded (test)")).toHaveCount(0);
+
+    // Far-right ⋯ Actions menu: Delete permanently with typed rater ID confirmation
+    await page.getByRole("button", { name: `Actions for ${secondRaterId}` }).click();
+    await page.getByRole("menuitem", { name: "Delete permanently" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    const deleteConfirmBtn = page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Delete permanently" });
+    await expect(deleteConfirmBtn).toBeDisabled();
+    await page.locator("#delete-rater-confirm-input").fill(secondRaterId);
+    await expect(deleteConfirmBtn).toBeEnabled();
+    await deleteConfirmBtn.click();
+    await expect(page.getByRole("link", { name: secondRaterId })).toHaveCount(0);
 
     await page.getByRole("link", { name: sampleRaterId }).click();
     await expect(page).toHaveURL(new RegExp(`/admin/raters/${sampleRaterId}$`));
@@ -248,6 +386,14 @@ test.describe("Admin UI E2E (Auth + Firestore emulators, axe)", () => {
     await expect(adminPage).toHaveURL(/\/admin$/);
     await expect(adminPage.getByText("helper@example.com (admin)")).toBeVisible();
     await expect(adminPage.getByRole("link", { name: "Admins" })).toHaveCount(0);
+
+    // Normal admin can open Raters Actions menu -> sees Exclude, does NOT see Delete permanently
+    await adminPage.goto("/admin/raters");
+    await adminPage.getByRole("button", { name: `Actions for ${sampleRaterId}` }).click();
+    await expect(adminPage.getByRole("menuitem", { name: "Restore" })).toBeVisible();
+    await expect(
+      adminPage.getByRole("menuitem", { name: "Delete permanently" })
+    ).toHaveCount(0);
 
     await adminPage.goto("/admin/admins");
     await expect(adminPage.getByRole("heading", { name: "403 Forbidden" })).toBeVisible();

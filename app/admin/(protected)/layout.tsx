@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { ADMIN_COOKIE_NAME, requireAdminSession } from "@/lib/auth/admin";
-import { getStudyConfig } from "@/lib/db";
+import { getStudyConfigFresh } from "@/lib/db";
 import { AdminShell } from "@/components/admin/AdminShell";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +22,7 @@ export default async function ProtectedAdminLayout({
     redirect("/admin/login");
   }
 
-  const config = await getStudyConfig();
+  const config = await getStudyConfigFresh();
 
   return (
     <AdminShell

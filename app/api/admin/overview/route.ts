@@ -2,7 +2,15 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin";
 import { handleAdminRouteError } from "@/lib/api/admin-response";
-import { getStudyConfig, getSummary, timestampToIso } from "@/lib/db";
+import { getPoetNames } from "@/lib/data";
+import { getStudyConfigFresh, getSummary, timestampToIso } from "@/lib/db";
+import {
+  createEmptyScale5,
+  normalizeFamiliarWith,
+  normalizeScale5,
+  type Scale5Dist,
+} from "@/lib/study/release";
+import { createEmptyAnswersDist } from "@/lib/study/summary";
 
 export const runtime = "nodejs";
 
@@ -10,7 +18,7 @@ export async function GET(request: NextRequest) {
   try {
     await requireAdmin(request);
 
-    const [config, summary] = await Promise.all([getStudyConfig(), getSummary()]);
+    const [config, summary] = await Promise.all([getStudyConfigFresh(), getSummary()]);
 
     const counts = {
       in_progress: summary?.in_progress ?? 0,
@@ -42,6 +50,19 @@ export async function GET(request: NextRequest) {
       };
     };
 
+    const emptyAnswers = createEmptyAnswersDist();
+    const poetFamiliarity: Record<string, Scale5Dist> = {};
+    for (const poet of getPoetNames()) {
+      poetFamiliarity[poet] = normalizeScale5(summary?.poet_familiarity?.[poet]);
+    }
+    if (summary?.poet_familiarity) {
+      for (const [poet, dist] of Object.entries(summary.poet_familiarity)) {
+        if (!poetFamiliarity[poet]) {
+          poetFamiliarity[poet] = normalizeScale5(dist) ?? createEmptyScale5();
+        }
+      }
+    }
+
     return NextResponse.json(
       {
         data_is_demo: config.data_is_demo,
@@ -66,6 +87,35 @@ export async function GET(request: NextRequest) {
         },
         by_llm: summary?.by_llm ?? {},
         by_poet: summary?.by_poet ?? {},
+        summary_distributions: {
+          answers: {
+            university: summary?.answers?.university ?? emptyAnswers.university,
+            department: summary?.answers?.department ?? emptyAnswers.department,
+            age_band: summary?.answers?.age_band ?? emptyAnswers.age_band,
+            education_level: summary?.answers?.education_level ?? emptyAnswers.education_level,
+            lit_background: summary?.answers?.lit_background ?? emptyAnswers.lit_background,
+            bangla_reading: summary?.answers?.bangla_reading ?? emptyAnswers.bangla_reading,
+            poetry_writing: summary?.answers?.poetry_writing ?? emptyAnswers.poetry_writing,
+            ai_use: summary?.answers?.ai_use ?? emptyAnswers.ai_use,
+            first_language: summary?.answers?.first_language ?? emptyAnswers.first_language,
+            gender: summary?.answers?.gender ?? emptyAnswers.gender,
+            participated_before:
+              summary?.answers?.participated_before ?? emptyAnswers.participated_before,
+          },
+          poetry_reading: normalizeScale5(summary?.poetry_reading),
+          poet_familiarity: poetFamiliarity,
+          stars_ai_dist: normalizeScale5(summary?.stars_ai_dist),
+          stars_real_dist: normalizeScale5(summary?.stars_real_dist),
+          confidence_dist: normalizeScale5(summary?.confidence_dist),
+          preferred_ai: summary?.preferred_ai ?? 0,
+          familiar_with: normalizeFamiliarWith(summary?.familiar_with),
+          free_text_counts: {
+            decision_reason: summary?.free_text_counts?.decision_reason ?? 0,
+            comment: summary?.free_text_counts?.comment ?? 0,
+          },
+          recent_decision_reasons: summary?.recent_decision_reasons ?? [],
+          recent_comments: summary?.recent_comments ?? [],
+        },
         updated_at: timestampToIso(summary?.updated_at ?? config.updated_at),
       },
       { status: 200 }

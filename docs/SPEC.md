@@ -11,6 +11,16 @@ Read this whole file before writing code, in every sprint. If a sprint prompt an
 - Rater documents gain `university`, `university_other`, `department`, `department_other`, `id_hash`, `eligibility_at`; flag `blocked_duplicate_id`; summary counter `blocked_duplicate_id`.
 - Exports never contain `id_hash`; they contain `university` and `department` columns.
 
+## 0b. Changes for performance (2026-12, see `docs/PERFORMANCE.md`)
+
+Study rules (sections 5 and 6) and all invariants are unchanged.
+- `shown_at` is no longer written when a pair is shown. The browser reports `timing.ms_since_shown`; the server derives `shown_at` at submit (section 7, responses).
+- `/pair/[n]` renders the current pair and all later pairs as poem texts only; the browser shows the next pair after the answer is stored, without a page render. The thank-you text is shown by the final page after a stored finish.
+- `config/study` is served from the Next.js data cache for participant requests (section 2, rule 4).
+- Assignment, finish and consent use optimistic commits / batches instead of locking transactions (section 6), so many simultaneous starts do not fail. New error `503 BUSY`.
+- `POST /api/response` and `POST /api/finish` accept an idempotency key `submit_id`; a repeat returns the same result and writes nothing.
+- New internal rater fields `last_submitted_at`, `last_submit_id`, `last_submit_order`, `finish_submit_id` (never exported).
+
 ## 1. The study in one page
 
 A university thesis study (CSE, Metropolitan University, Sylhet). Readers rate pairs of short Bangla poems. In every pair one poem is by a human poet and one is by an AI language model (LLM). Readers are never told which is which.
@@ -39,7 +49,7 @@ Rules that define the architecture:
 1. The browser NEVER talks to Firestore. Only server code uses `firebase-admin`. `firestore.rules` denies all client reads and writes.
 2. The only Firebase code in the browser is Firebase Auth on the admin login page (Google sign-in to get an ID token). Rater pages load no Firebase code at all.
 3. Poem texts and pair metadata live in JSON files inside the repo (`/data`), imported only by server modules that start with `import "server-only"`. They are never in `public/` and never sent whole to the browser.
-4. No in-memory state between requests (serverless). All concurrency safety comes from Firestore transactions.
+4. No in-memory state between requests (serverless). All concurrency safety comes from Firestore transactions or commits with `lastUpdateTime` preconditions. One exception for speed: participant requests read `config/study` through the Next.js data cache (`unstable_cache`, tag `study-config`, 30 s safety TTL); the admin "Study open" switch invalidates it at once, other config writes (seed script) apply within 30 s. Admin pages always read `config/study` directly.
 5. Pin exact dependency versions in `package.json`.
 
 ## 3. Folder layout
@@ -108,7 +118,7 @@ Missing pairs are allowed (real data may have fewer than 400). All code must wor
 
 ## 6. Assignment engine (`lib/study/assign.ts`, pure functions, no I/O)
 
-Runs once per rater inside one Firestore transaction when the background form is submitted.
+Runs once per rater when the background form is submitted, as one optimistic commit: the rater and `counters/coverage` are read without locks, the assignment is computed, and the rater update plus the coverage increments are committed in one atomic batch that is accepted only if neither document changed since it was read (`lastUpdateTime` preconditions). Otherwise the read and computation are repeated on fresh data after a jittered back-off (up to 20 s, then `503 BUSY`). Every assignment is therefore computed on exactly the coverage it changes, as with a transaction.
 
 1. Candidates = pairs present in `pairs.json` with `total < cap_per_pair` (counts from `counters/coverage`).
 2. Page 1 (4 pairs): shuffle candidates, then stable-sort by `page1` ascending. Take a pair only if its type still needs a page-1 slot (2 per type), its `poem_id` is not yet taken by this rater, and its LLM is used fewer than `max_per_llm` times by this rater.
@@ -139,7 +149,8 @@ Seven collections. Region: choose one near Bangladesh when creating the database
 - eligibility: `university` (code from `form_options.json`), `university_other`, `department` (code), `department_other`, `id_hash` (HMAC hex; never exported, never shown in any page or API response; section 8a), `eligibility_at`
 - background: `age_band`, `education_level`, `lit_background`, `lit_description`, `bangla_reading`, `poetry_reading` (1-5), `poetry_writing`, `ai_use`, `first_language`, `first_language_other`, `gender` (optional), `participated_before`
 - state: `status` (`in_progress` / `complete` / `partial`), `session_started_at`, `assigned_at`, `current_position` (next order to show, 0-14), `finished_at`, `flags` (array: `participated_before`, `test`, `blocked_duplicate_id`)
-- `assignments`: array of 14 maps `{ display_order, type (practice/study/attention), pair_id | item_id, page_type (1/2/null), ai_position (A/B/null), reserved_at, released_at, answered, shown_at }`
+- internal (never exported, never sent to a browser): `last_submitted_at` (server time of the last stored pair answer), `last_submit_id` and `last_submit_order` (idempotency key of that answer), `finish_submit_id` (idempotency key of the stored finish)
+- `assignments`: array of 14 maps `{ display_order, type (practice/study/attention), pair_id | item_id, page_type (1/2/null), ai_position (A/B/null), reserved_at, released_at, answered, shown_at }`; `shown_at` is set when the pair is answered (same value as the response's `shown_at`) and stays null for a pair that was never answered
 - `agg`: running totals of this rater's study answers `{ n, by_llm_type: {...}, by_llm: {...}, by_poet: {...} }`, merged into `counters/summary` at finish or release
 - end: `poet_familiarity` (map of the 5 poet names to 1-5), `decision_reason`, `comment`, `attention_passed`, `thanked_at`
 
@@ -148,6 +159,7 @@ Seven collections. Region: choose one near Bangladesh when creating the database
 - design: `page_type`, `display_order`, `ai_position`, `is_attention_check`
 - answers: `stars_A`, `stars_B` (1-5), `preferred` (A/B), `human_guess` (A/B), `confidence` (1-5), `familiar_with` (none/A/B/both)
 - timing: `shown_at`, `first_answer_at`, `submitted_at`, `time_on_pair_s`, `time_to_first_answer_s`, `active_time_s`, `tab_hidden_count`, `hidden_time_s`, `answer_changes`
+  - `shown_at` = `submitted_at` minus the browser-measured time since the pair first appeared in this tab (`timing.ms_since_shown`, kept across a reload), clamped between the previous stored answer's `submitted_at` (or `assigned_at` for pair 0) and `submitted_at`. Without `ms_since_shown` (old client) it is the lower bound. Page-load and network time are therefore not part of `time_on_pair_s`.
 - `correct`, `rating_gap`, `tie` are NOT stored; they are computed at export.
 
 **`admins/{email}`** (email lowercased): `email`, `role` (`admin`), `added_by`, `added_at`, `uid` (set at first login), `last_login_at`. The superadmin is NOT stored here; see section 9.
@@ -162,12 +174,12 @@ Never stored anywhere: participant names, emails, phone numbers, IP addresses, s
 
 ### Read and write budget (Firestore free quota: 50,000 reads, 20,000 writes per day)
 - Poem texts and pair metadata: 0 reads (JSON).
-- Each rater request: 1 read of the rater document by id (the cookie carries the id; see section 8). No collection queries on rater requests except the expiry query in `background`.
+- Each rater request: at most 1 read of the rater document by id (the cookie carries the id; see section 8); a page render and the API work behind it never read it twice. `config/study` comes from the data cache (section 2). No collection queries on rater requests except the expiry query in `background`.
 - Assignment: 1 read of `counters/coverage` in the transaction.
 - Admin overview: 2 reads (`config/study`, `counters/summary`). Coverage page: 1 read. Lists are paginated (50 per page). Export reads everything and is used rarely.
 - No real-time listeners (`onSnapshot`) anywhere.
 - Eligibility step: 1 read of `id_locks/{hash}` (+1 read of the previous owner's rater document only on a conflict) and 2 writes (lock + rater). Release deletes the lock it owns (+1 read).
-- Target per rater: about 52 writes and 52 reads.
+- Measured per complete rater (full browser flow, `npm run perf`): about 26 reads and 35 writes (before the 2026-12 performance work: 91.5 reads, 49 writes). A burst adds 2 reads per optimistic-commit retry.
 
 ## 8. Rater session (no login)
 
@@ -224,9 +236,13 @@ Rater (all JSON, all validate input with zod):
 | `POST /api/eligibility` | validates university, department and student ID; computes the keyed hash; claims `id_locks/{hash}` in one transaction (section 8a); saves university and department on the rater; `409 ID_ALREADY_USED` on conflict |
 | `POST /api/background` | requires `eligibility_at` (else `409 ELIGIBILITY_REQUIRED`); validate, save, flag `participated_before` if "yes", run expiry query (release expired raters, max 20 per call), then the assignment transaction (idempotent if already assigned) |
 | `GET /api/session` | 14 items as `{display_order, type}` only |
-| `GET /api/pair/[n]` | only if n == current_position; returns `{display_order, type, poem_a, poem_b}`; sides from `ai_position`; stamps `shown_at` once |
-| `POST /api/response` | n == current_position and not answered; validates the six answers; practice (n = 0) writes no response; otherwise writes `responses/{rater_id}_{nn}`, marks the assignment answered, updates `agg`, advances `current_position` (one transaction) |
-| `POST /api/finish` | requires 1-13 answered; saves familiarity grid and optional texts; computes `attention_passed`; sets `complete`; merges `agg` into `counters/summary` |
+| `GET /api/pair/[n]` | only if n == current_position; returns `{display_order, type, poem_a, poem_b}`; sides from `ai_position`; no write (the UI does not call it; page `/pair/[n]` renders on the server) |
+| `POST /api/response` | optional `submit_id` (idempotency key) and `timing.ms_since_shown`; a repeat with the same `submit_id` returns the same result and writes nothing; otherwise n == current_position and not answered; validates the six answers; practice (n = 0) writes no response; otherwise writes `responses/{rater_id}_{nn}`, marks the assignment answered, updates `agg`, advances `current_position` (one transaction) |
+| `POST /api/finish` | optional `submit_id`; a repeat with the same key returns the same result; requires 1-13 answered; saves familiarity grid and optional texts; computes `attention_passed`; sets `complete`; merges `agg` into `counters/summary` (one optimistic commit) |
+
+Page `/pair/[n]` (server-rendered, n == current_position) sends the current pair and every later unanswered pair of this rater as `{displayOrder, poemA, poemB}` only (sides already ordered from `ai_position`). The browser shows the next pair only after `POST /api/response` returned 200 and keeps the URL at `/pair/<current>`; a reload or the back button goes through the server's step check. After a stored finish the final page shows the thank-you text itself and sets the URL to `/thanks`.
+
+`503 BUSY` (any write route): the database stayed too busy for the retry budget; the request is safe to repeat. The About-you page repeats it up to 4 times before asking the reader to press Next again.
 
 Responses to rater requests never contain `id_hash`, the student ID, `ai_position`, `llm`, `llm_type`, `pair_id`, `poet`, `theme_label` or `is_mock`.
 
@@ -306,13 +322,18 @@ Layout and feel similar to Google Forms, but with NO Google logo, name, icons or
 
 Forbidden ("AI slop"): gradients, glassmorphism, glowing shadows, emoji, decorative icons or illustrations, hero sections, marketing copy, "✨", animated counters, confetti, typewriter effects, cards inside cards, more than one accent colour, lorem ipsum, placeholder images, exclamation marks in UI copy, words like "journey", "seamless", "unlock", "dive in". Copy is short, plain and specific.
 
+Exceptions (Sprint 5):
+1. **Admin chart palette (admin pages only)**: Charts on admin pages may use a restrained categorical palette of at most 6 muted colours (`#3C5A80`, `#C26A1B`, `#2B7A78`, `#7A4E82`, `#A63A50`, `#5F6368`), all WCAG AA against white cards and chosen for colour-blind readability, always paired with direct labels or a legend so colour is never the only cue. Participant pages keep the single accent colour (`#3C5A80`).
+2. **Motion**: Subtle, purposeful Google-Forms-style interaction feedback and loading skeletons are allowed using `--motion-fast: 150ms`, `--motion-base: 200ms`, `--motion-slow: 300ms` (`cubic-bezier(0.4, 0, 0.2, 1)`), and skeleton shimmers at most `1.2s`. All motion turns off completely under `prefers-reduced-motion: reduce`, never delays navigation or saving, and never uses forbidden effects.
+
 Accessibility: real labels for every input, visible focus ring, tap targets at least 44 px, contrast WCAG AA, works at 360 px width without horizontal scroll.
 
 ## 14. Testing
 
 - Unit (Vitest): assignment engine 1,000 seeded runs all invariants; missing-pairs case (remove 30); release logic; attention scoring; CSV builders (BOM, quoting, derived columns).
 - Integration (Firebase Emulator Suite, `firebase emulators:exec`): full rater API flow; two concurrent `background` calls never take the same last page-1 pair; transaction rollback; expiry; responses never leak secret fields; admin guard rejects missing, expired and non-allowlisted sessions; superadmin-only routes.
-- `scripts/simulate.ts --raters 150 --dropout 0.08 --seed 1` against the emulator: prints page-1 coverage at 100/130/150, ratings per pair min/mean/max, invariant results, max total <= 6, reads and writes per rater.
+- `scripts/simulate.ts --raters 150 --dropout 0.08 --seed 1` against the emulator: prints page-1 coverage at 100/130/150, ratings per pair min/mean/max, invariant results, max total <= 6, reads and writes per rater, transactions, retries, final failures and route time p50/p95. `--concurrency N` starts N participants at the same moment; `--think-ms T` adds a human-like pause of 0-T ms before each step.
+- `npm run perf` (emulator only): the built app with the real browser flow; reads/writes per participant, step latency, page weight (`docs/PERFORMANCE.md`).
 - E2E (Playwright, emulator): one full participant run on a 360 px viewport, resume after reload, back button cannot reopen a submitted pair, already-participated message after finishing.
 - ID check: unit tests for normalisation and hashing; integration tests: duplicate ID blocked, takeover after a partial or expired session, two concurrent claims of one ID (exactly one wins), release deletes only its own lock, the raw test ID never appears in any Firestore document (scan the emulator after a full run) or in any API response or log line.
 - The production Firestore is never used by tests or simulation.
@@ -326,3 +347,38 @@ Server only: `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_K
 - Read `docs/SPEC.md`, `docs/PROGRESS.md`, `docs/OPEN_QUESTIONS.md` first; run all existing tests; fix regressions before new work.
 - End every sprint by updating `docs/PROGRESS.md` (what was built, how to run and test it, numbers observed, known gaps) and `docs/OPEN_QUESTIONS.md`.
 - Do not start the next sprint's work.
+
+## 17. Admin summary and motion (Sprint 5)
+
+### Summary counters (`counters/summary`) and rebuild
+- `counters/summary` keeps its existing fields and adds distribution counters updated in the same single write at finish and at release (no extra write operations):
+  - `answers.<field>.<option>` for every single-choice eligibility/background question (`university`, `department`, `age_band`, `education_level`, `lit_background`, `bangla_reading`, `poetry_writing`, `ai_use`, `first_language`, `gender`, `participated_before`), counted for **complete** raters only.
+  - Scale distributions `poetry_reading` (`"1"`–`"5"`) and `poet_familiarity.<poet>` (`"1"`–`"5"`), counted for **complete** raters only.
+  - `free_text_counts` (`decision_reason`, `comment`) and the 5 most recent non-empty answers (`recent_decision_reasons`, `recent_comments`), counted for **complete** raters only.
+  - Pair-level distributions extended in `rater.agg` (updated inside `submitPairResponse` in the same single rater write) and merged into `counters/summary` at finish or release: `stars_ai_dist` (1–5), `stars_real_dist` (1–5), `confidence_dist` (1–5), `preferred_ai` (count), and `familiar_with` (`none`, `A`, `B`, `both`).
+- `scripts/rebuild-summary.ts` recomputes `counters/summary` from all `raters` and `responses` documents (runs freely against the emulator; production requires `--production` plus a matching typed/confirmed project ID).
+
+### Admin Overview (`/admin`)
+Rebuilt like the Google Forms "Responses" workspace:
+- **Header (always visible)**: large `"N responses"` (`complete` raters) with small `in_progress` and `partial` counts (plus attention-failed / flagged / blocked counts), an `"Accepting responses"` switch (`study_open`, reusing the in-page `ConfirmDialog`), a `"Download"` link to `/admin/export` (no `"Delete all responses"` button anywhere in the UI), the `100 / 130 / 150` target progress bar, and the demo-data badge.
+- **Read budget**: opening `/admin` still costs 2 Firestore reads (`config/study` and `counters/summary`). All Summary charts read from `counters/summary` only.
+- **Summary tab**: one card per question in questionnaire order showing question text, `"n responses"`, and an inline SVG chart (no chart library):
+  - Pie charts (with legend showing colour swatch, option label, count, and integer percentages summing to 100 via largest-remainder rounding) for single-choice questions, switching to horizontal bar charts if a question has more than 6 options.
+  - Vertical bar charts for 1–5 scale questions (`poetry_reading`, star ratings, `confidence`, and a 5-card grid for `poet_familiarity`) with x-axis values, y-axis respondent counts, and end labels.
+  - `"Preview, not results"` study cards: side-by-side AI vs Real star rating bar charts sharing the same y-axis scale, correct human-guess share by LLM type with `n`, share who preferred the AI poem, and attention-check pass rate.
+  - Free-text cards (`decision_reason`, `comment`): up to 5 most recent answers as plain quotes and a `"See all"` button switching to the Question tab for that question.
+  - Cards with zero data display `"No responses yet."`
+- **Question tab**: dropdown of every study question; shows its summary chart on top and paginated individual answers below (20 per page, newest first, including free-text answers and `"other"` / `lit_description` texts). Rater-level questions query `raters` with `status == "complete"` and cursor pagination; never exposes `id_hash` or `session_token_hash`.
+- **Individual tab**: steps through complete raters one at a time (`"3 of 118"`, `"Previous"` / `"Next"`, reading one rater and its responses per step), displaying background answers, final answers, a compact 13-response table, and `"Mark as test"` (`POST /api/admin/raters/[id]/flag-test`).
+
+### Motion and loading (participant pages and admin)
+- CSS custom properties: `--motion-fast: 150ms`, `--motion-base: 200ms`, `--motion-slow: 300ms`, `--motion-easing: cubic-bezier(0.4, 0, 0.2, 1)`.
+- Subtle pointer ripple (`--motion-base`) on buttons, radio/checkbox rows, star buttons, and tabs without layout shift.
+- Accent bottom-border focus expansion (`--motion-fast`) from centre outward on text inputs, textareas, and selects while keeping the visible focus ring.
+- Light hover border/shadow lift (`--motion-fast`) on clickable cards without layout movement.
+- Progress bar width transitions (`--motion-slow`).
+- Pair page poem/question cards render immediately with no per-card entrance animation; transitioning to a new pair fades the pair content container in over `150ms` (`--motion-fast`) and scrolls to top without smooth scrolling.
+- Primary submit buttons show pressed feedback and an inline `"Saving..."` label (or `"Checking..."` on eligibility) with a `16px` accent thin-ring spinner while disabled until saved; navigation starts immediately on response without waiting for any animation, and errors appear inline.
+- Route transitions use `loading.tsx` skeletons matching each layout (grey blocks, shimmer `<= 1.2s`, static under reduced motion); admin overview shows chart-shaped skeletons while loading.
+- Admin bar charts grow from baseline once on mount (`--motion-slow`); pie slices appear without sweeping animation; hover/tap/focus on any bar or slice displays a tooltip with label, count, and percentage.
+- `@media (prefers-reduced-motion: reduce)` sets all transition and animation durations to `0s` and disables ripples and shimmers completely.

@@ -5,7 +5,7 @@ import {
   getRater,
   getStudyConfig,
   releaseSingleRater,
-  stampPairShown,
+  resolvePairForView,
   StudyError,
   type RaterDoc,
   type StudyConfigDoc,
@@ -167,28 +167,55 @@ export async function requireRaterStep(
   return { config, rater, token };
 }
 
-export async function loadRaterPairForPage(displayOrder: number): Promise<{
+export interface PairViewItem {
   displayOrder: number;
-  type: "practice" | "study" | "attention";
   poemA: string;
   poemB: string;
-}> {
+}
+
+function poemsForAssignment(assignment: RaterDoc["assignments"][number]): {
+  poemA: string;
+  poemB: string;
+} {
+  if (assignment.type === "practice" || assignment.type === "attention") {
+    const item = assignment.item_id ? getSpecialItem(assignment.item_id) : undefined;
+    if (!item) {
+      throw new Error(`Missing special item ${assignment.item_id}`);
+    }
+    return { poemA: item.poem_a, poemB: item.poem_b };
+  }
+  const pair = assignment.pair_id ? getPairById(assignment.pair_id) : undefined;
+  if (!pair) {
+    throw new Error(`Missing pair ${assignment.pair_id}`);
+  }
+  return {
+    poemA: assignment.ai_position === "A" ? pair.ai_poem : pair.real_poem,
+    poemB: assignment.ai_position === "A" ? pair.real_poem : pair.ai_poem,
+  };
+}
+
+/**
+ * Pair page data: the current pair AND every later pair of this rater, as poem
+ * texts only (sides already ordered from ai_position). Nothing else is sent:
+ * no pair_id, llm, type, ai_position, poet or theme. Moving to the next pair
+ * then needs no page render and no database read; each answer is still saved
+ * by POST /api/response before the next pair is shown.
+ */
+export async function loadRaterPairsForPage(displayOrder: number): Promise<PairViewItem[]> {
   const ctx = await requireRaterStep("pair", displayOrder);
   if (!ctx) {
     redirect("/");
   }
 
   const nowMs = Date.now();
-  let assignment;
   try {
-    const stamped = await stampPairShown({
-      raterId: ctx.rater.rater_id,
-      verifyToken: (hash) => verifySessionToken(ctx.token, hash),
+    // Uses the rater document requireRaterStep already read: no second read, no write.
+    resolvePairForView({
+      rater: ctx.rater,
       displayOrder,
       nowMs,
       reservationHours: ctx.config.reservation_hours,
     });
-    assignment = stamped.assignment;
   } catch (err) {
     if (err instanceof StudyError && err.code === "SESSION_EXPIRED") {
       await releaseSingleRater(ctx.rater.rater_id, nowMs, ctx.config.reservation_hours);
@@ -196,27 +223,8 @@ export async function loadRaterPairForPage(displayOrder: number): Promise<{
     redirect("/");
   }
 
-  if (assignment.type === "practice" || assignment.type === "attention") {
-    const item = assignment.item_id ? getSpecialItem(assignment.item_id) : undefined;
-    if (!item) {
-      throw new Error(`Missing special item ${assignment.item_id}`);
-    }
-    return {
-      displayOrder,
-      type: assignment.type,
-      poemA: item.poem_a,
-      poemB: item.poem_b,
-    };
-  }
-
-  const pair = assignment.pair_id ? getPairById(assignment.pair_id) : undefined;
-  if (!pair) {
-    throw new Error(`Missing pair ${assignment.pair_id}`);
-  }
-  return {
-    displayOrder,
-    type: assignment.type,
-    poemA: assignment.ai_position === "A" ? pair.ai_poem : pair.real_poem,
-    poemB: assignment.ai_position === "A" ? pair.real_poem : pair.ai_poem,
-  };
+  return ctx.rater.assignments
+    .filter((a) => a.display_order >= displayOrder && !a.answered)
+    .sort((a, b) => a.display_order - b.display_order)
+    .map((a) => ({ displayOrder: a.display_order, ...poemsForAssignment(a) }));
 }

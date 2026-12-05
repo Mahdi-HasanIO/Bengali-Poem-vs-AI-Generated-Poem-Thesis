@@ -30,8 +30,9 @@ Follow these steps in order to deploy and operate the Bangla Poetry Reader Study
    - Server-only: `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, `SUPERADMIN_EMAIL`, `ID_HASH_KEY`
    - Generate `ID_HASH_KEY` yourself with `openssl rand -hex 32` (64 hex characters). Store a copy in a password manager; **never paste it into a chat or prompt** and never change it during data collection.
    - Public (for `/admin/login` Google sign-in only): `NEXT_PUBLIC_FIREBASE_API_KEY`, `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`, `NEXT_PUBLIC_FIREBASE_PROJECT_ID`.
-   - Leave `FIRESTORE_EMULATOR_HOST`, `FIREBASE_AUTH_EMULATOR_HOST`, and `NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST` **unset**.
-3. Deploy to Vercel.
+   - Leave `FIRESTORE_EMULATOR_HOST`, `FIREBASE_AUTH_EMULATOR_HOST`, `NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST` and `BP_DEBUG_METRICS` **unset**.
+3. Function region: `vercel.json` sets `"regions": ["bom1"]` (Mumbai, next to Firestore `asia-south1`; Vercel's default is `iad1`, Washington). Hobby allows one region, Pro up to five. Alternatively set it in Project → Settings → Functions → Function Regions. After deploying, the `x-vercel-id` response header should contain `bom1`.
+4. Deploy to Vercel.
 
 ## 5. Seed initial Firestore documents (once)
 With `.env.local` pointing to the production project (`FIRESTORE_EMULATOR_HOST` unset), run:

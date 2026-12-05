@@ -12,6 +12,7 @@ import {
 export const runtime = "nodejs";
 
 const FinishBodySchema = z.object({
+  submit_id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional(),
   poet_familiarity: z.record(z.string(), z.number().int().min(1).max(5)),
   decision_reason: z.string().trim().max(2000).optional().default(""),
   comment: z.string().trim().max(2000).optional().default(""),
@@ -65,6 +66,7 @@ export async function POST(request: NextRequest) {
         nowMs,
         reservationHours: config.reservation_hours,
         brokenSide: attnItem.broken_side,
+        submitId: parsed.submit_id,
       });
     } catch (err) {
       if (err instanceof StudyError && err.code === "SESSION_EXPIRED") {

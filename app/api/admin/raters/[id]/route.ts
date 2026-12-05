@@ -1,11 +1,21 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { requireAdmin } from "@/lib/auth/admin";
 import { adminError, handleAdminRouteError } from "@/lib/api/admin-response";
 import { getPairsByIdMap } from "@/lib/data";
-import { getRaterDetail, timestampToIso } from "@/lib/db";
+import {
+  deleteRaterPermanently,
+  getRaterDetail,
+  timestampToIso,
+  writeAdminAudit,
+} from "@/lib/db";
 
 export const runtime = "nodejs";
+
+const DeleteRaterSchema = z.object({
+  confirm_rater_id: z.string().trim().min(1),
+});
 
 export async function GET(
   request: NextRequest,
@@ -68,6 +78,40 @@ export async function GET(
           submitted_at: timestampToIso(resp.submitted_at),
         })),
       },
+      { status: 200 }
+    );
+  } catch (err) {
+    return handleAdminRouteError(err);
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const admin = await requireAdmin(request, { superadminOnly: true });
+    const { id } = await context.params;
+
+    const rawBody = await request.json().catch(() => null);
+    const parsed = DeleteRaterSchema.parse(rawBody);
+    if (parsed.confirm_rater_id !== id) {
+      return adminError(
+        400,
+        "INVALID_INPUT",
+        "Confirmation ID does not match rater ID."
+      );
+    }
+
+    const { deletedResponses } = await deleteRaterPermanently(id);
+    await writeAdminAudit(
+      admin.email,
+      "delete_rater",
+      `${id} (responses=${deletedResponses})`
+    );
+
+    return NextResponse.json(
+      { ok: true, rater_id: id, deleted_responses: deletedResponses },
       { status: 200 }
     );
   } catch (err) {

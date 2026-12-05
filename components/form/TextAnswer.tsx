@@ -23,32 +23,36 @@ export function TextAnswer({
 }) {
   if (multiline) {
     return (
-      <textarea
+      <span className="field-underline-wrap">
+        <textarea
+          id={id}
+          className="textarea-input"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          maxLength={maxLength}
+          placeholder={placeholder}
+          aria-describedby={ariaDescribedBy}
+          aria-invalid={ariaInvalid}
+          rows={3}
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span className="field-underline-wrap">
+      <input
         id={id}
-        className="textarea-input"
+        type="text"
+        className="text-input"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         maxLength={maxLength}
         placeholder={placeholder}
         aria-describedby={ariaDescribedBy}
         aria-invalid={ariaInvalid}
-        rows={3}
+        autoComplete={autoComplete}
       />
-    );
-  }
-
-  return (
-    <input
-      id={id}
-      type="text"
-      className="text-input"
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      maxLength={maxLength}
-      placeholder={placeholder}
-      aria-describedby={ariaDescribedBy}
-      aria-invalid={ariaInvalid}
-      autoComplete={autoComplete}
-    />
+    </span>
   );
 }

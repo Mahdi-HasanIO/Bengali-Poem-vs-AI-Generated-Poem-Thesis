@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
-import { loadRaterPairForPage } from "@/lib/auth/rater-guard";
-import { PairForm } from "./PairForm";
+import { loadRaterPairsForPage } from "@/lib/auth/rater-guard";
+import { PairSequence } from "./PairSequence";
 
 export const dynamic = "force-dynamic";
 
@@ -18,17 +18,11 @@ export default async function PairPage({
     redirect("/");
   }
 
-  const data = await loadRaterPairForPage(n);
+  const items = await loadRaterPairsForPage(n);
 
   return (
     <main className="study-shell study-shell--wide">
-      <PairForm
-        key={n}
-        displayOrder={data.displayOrder}
-        pairType={data.type}
-        poemA={data.poemA}
-        poemB={data.poemB}
-      />
+      <PairSequence key={n} items={items} />
     </main>
   );
 }
