@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Noto_Sans_Bengali, Roboto } from "next/font/google";
+import { MotionRipple } from "@/components/MotionRipple";
 import "./globals.css";
 
 const roboto = Roboto({
@@ -28,7 +29,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${roboto.variable} ${notoSansBengali.variable}`}
       suppressHydrationWarning
     >
-      <body suppressHydrationWarning>{children}</body>
+      <body suppressHydrationWarning>
+        <MotionRipple />
+        {children}
+      </body>
     </html>
   );
 }

@@ -18,7 +18,10 @@
     "restore-to-emulator": "tsx --conditions=react-server scripts/restore-to-emulator.ts",
     "add-test-admin": "tsx --conditions=react-server scripts/add-test-admin.ts",
     "reset-study-data": "tsx --conditions=react-server scripts/reset-study-data.ts",
-    "finalize-study": "tsx --conditions=react-server scripts/finalize-study.ts"
+    "finalize-study": "tsx --conditions=react-server scripts/finalize-study.ts",
+    "rebuild-summary": "tsx --conditions=react-server scripts/rebuild-summary.ts",
+    "perf": "firebase emulators:exec --project demo-bangla-poetry --only firestore \"bash scripts/perf-run.sh\"",
+    "perf:coldstart": "firebase emulators:exec --project demo-bangla-poetry --only firestore \"bash scripts/perf-coldstart.sh 5\""
   },
   "dependencies": {
     "firebase": "13.4.0",

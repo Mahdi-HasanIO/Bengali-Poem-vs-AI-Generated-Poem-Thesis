@@ -1,5 +1,42 @@
 import type { CounterDelta, LlmType, StudyAssignmentItem } from "./assign";
 
+export type ScaleKey = "1" | "2" | "3" | "4" | "5";
+export type Scale5Dist = Record<ScaleKey, number>;
+export type FamiliarWithKey = "none" | "A" | "B" | "both";
+export type FamiliarWithDist = Record<FamiliarWithKey, number>;
+
+export const SCALE_KEYS: readonly ScaleKey[] = ["1", "2", "3", "4", "5"];
+export const FAMILIAR_WITH_KEYS: readonly FamiliarWithKey[] = ["none", "A", "B", "both"];
+
+export function createEmptyScale5(): Scale5Dist {
+  return { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 };
+}
+
+export function createEmptyFamiliarWith(): FamiliarWithDist {
+  return { none: 0, A: 0, B: 0, both: 0 };
+}
+
+export function normalizeScale5(raw?: Partial<Record<string, number>> | null): Scale5Dist {
+  return {
+    "1": raw?.["1"] ?? 0,
+    "2": raw?.["2"] ?? 0,
+    "3": raw?.["3"] ?? 0,
+    "4": raw?.["4"] ?? 0,
+    "5": raw?.["5"] ?? 0,
+  };
+}
+
+export function normalizeFamiliarWith(
+  raw?: Partial<Record<string, number>> | null
+): FamiliarWithDist {
+  return {
+    none: raw?.none ?? 0,
+    A: raw?.A ?? 0,
+    B: raw?.B ?? 0,
+    both: raw?.both ?? 0,
+  };
+}
+
 export interface LlmTypeAgg {
   n: number;
   stars_ai_sum: number;
@@ -12,6 +49,11 @@ export interface RaterAggData {
   by_llm_type: Record<LlmType, LlmTypeAgg>;
   by_llm: Record<string, number>;
   by_poet: Record<string, number>;
+  stars_ai_dist?: Scale5Dist;
+  stars_real_dist?: Scale5Dist;
+  confidence_dist?: Scale5Dist;
+  preferred_ai?: number;
+  familiar_with?: FamiliarWithDist;
 }
 
 export interface ReleasableRater {
@@ -35,6 +77,11 @@ export interface SummaryDeltas {
   by_llm_type: Record<LlmType, LlmTypeAgg>;
   by_llm: Record<string, number>;
   by_poet: Record<string, number>;
+  stars_ai_dist: Scale5Dist;
+  stars_real_dist: Scale5Dist;
+  confidence_dist: Scale5Dist;
+  preferred_ai: number;
+  familiar_with: FamiliarWithDist;
 }
 
 export type ReleasePlan =
@@ -57,6 +104,11 @@ export function createEmptyAgg(): RaterAggData {
     },
     by_llm: {},
     by_poet: {},
+    stars_ai_dist: createEmptyScale5(),
+    stars_real_dist: createEmptyScale5(),
+    confidence_dist: createEmptyScale5(),
+    preferred_ai: 0,
+    familiar_with: createEmptyFamiliarWith(),
   };
 }
 
@@ -110,6 +162,11 @@ export function planRelease(
     by_llm_type: rater.agg.by_llm_type,
     by_llm: rater.agg.by_llm,
     by_poet: rater.agg.by_poet,
+    stars_ai_dist: normalizeScale5(rater.agg.stars_ai_dist),
+    stars_real_dist: normalizeScale5(rater.agg.stars_real_dist),
+    confidence_dist: normalizeScale5(rater.agg.confidence_dist),
+    preferred_ai: rater.agg.preferred_ai ?? 0,
+    familiar_with: normalizeFamiliarWith(rater.agg.familiar_with),
   };
 
   return {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { FormCard, PrimaryButton } from "@/components/form";
 import type { FormOption } from "@/lib/data/schemas";
+import { formatAdminDateTime } from "@/lib/format";
 
 interface RaterDetailPayload {
   rater: {
@@ -317,8 +318,8 @@ export function RaterDetailClient({
                   <td>{a.llm ?? "—"}</td>
                   <td>{a.ai_position ?? "—"}</td>
                   <td>{a.answered ? "Yes" : "No"}</td>
-                  <td>{a.reserved_at ? new Date(a.reserved_at).toLocaleString() : "—"}</td>
-                  <td>{a.released_at ? new Date(a.released_at).toLocaleString() : "—"}</td>
+                  <td>{formatAdminDateTime(a.reserved_at)}</td>
+                  <td>{formatAdminDateTime(a.released_at)}</td>
                 </tr>
               ))}
             </tbody>

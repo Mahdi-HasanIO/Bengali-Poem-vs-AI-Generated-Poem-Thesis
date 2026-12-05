@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { FormCard } from "@/components/form";
+import { formatAdminDateTime } from "@/lib/format";
 
 interface ResponseRow {
   response_id: string;
@@ -99,57 +100,63 @@ export function ResponsesClient() {
             <label htmlFor="resp-llm-type" className="admin-control-label">
               LLM type
             </label>
-            <select
-              id="resp-llm-type"
-              className="select-input"
-              value={llmType}
-              onChange={(e) => {
-                setLlmType(e.target.value);
-                resetPagination();
-              }}
-            >
-              <option value="">All types</option>
-              <option value="Bangla-specific">Bangla-specific</option>
-              <option value="Multilingual">Multilingual</option>
-            </select>
+            <span className="field-underline-wrap">
+              <select
+                id="resp-llm-type"
+                className="select-input"
+                value={llmType}
+                onChange={(e) => {
+                  setLlmType(e.target.value);
+                  resetPagination();
+                }}
+              >
+                <option value="">All types</option>
+                <option value="Bangla-specific">Bangla-specific</option>
+                <option value="Multilingual">Multilingual</option>
+              </select>
+            </span>
           </div>
 
           <div className="admin-control-group">
             <label htmlFor="resp-page-type" className="admin-control-label">
               Page type
             </label>
-            <select
-              id="resp-page-type"
-              className="select-input"
-              value={pageType}
-              onChange={(e) => {
-                setPageType(e.target.value);
-                resetPagination();
-              }}
-            >
-              <option value="">All pages</option>
-              <option value="1">Page 1</option>
-              <option value="2">Page 2</option>
-            </select>
+            <span className="field-underline-wrap">
+              <select
+                id="resp-page-type"
+                className="select-input"
+                value={pageType}
+                onChange={(e) => {
+                  setPageType(e.target.value);
+                  resetPagination();
+                }}
+              >
+                <option value="">All pages</option>
+                <option value="1">Page 1</option>
+                <option value="2">Page 2</option>
+              </select>
+            </span>
           </div>
 
           <div className="admin-control-group">
             <label htmlFor="resp-attention" className="admin-control-label">
               Attention check
             </label>
-            <select
-              id="resp-attention"
-              className="select-input"
-              value={attention}
-              onChange={(e) => {
-                setAttention(e.target.value);
-                resetPagination();
-              }}
-            >
-              <option value="">All rows</option>
-              <option value="false">Study pairs only</option>
-              <option value="true">Attention check only</option>
-            </select>
+            <span className="field-underline-wrap">
+              <select
+                id="resp-attention"
+                className="select-input"
+                value={attention}
+                onChange={(e) => {
+                  setAttention(e.target.value);
+                  resetPagination();
+                }}
+              >
+                <option value="">All rows</option>
+                <option value="false">Study pairs only</option>
+                <option value="true">Attention check only</option>
+              </select>
+            </span>
           </div>
         </div>
       </FormCard>
@@ -228,9 +235,7 @@ export function ResponsesClient() {
                     <td>{r.tab_hidden_count}</td>
                     <td>{r.hidden_time_s}</td>
                     <td>{r.answer_changes}</td>
-                    <td>
-                      {r.submitted_at ? new Date(r.submitted_at).toLocaleString() : "—"}
-                    </td>
+                    <td>{formatAdminDateTime(r.submitted_at)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -2,13 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  FormCard,
-  HeaderCard,
-  PrimaryButton,
-  QuestionCard,
-  TextAnswer,
-} from "@/components/form";
+import { FormCard } from "@/components/form/FormCard";
+import { HeaderCard } from "@/components/form/HeaderCard";
+import { PrimaryButton } from "@/components/form/PrimaryButton";
+import { QuestionCard } from "@/components/form/QuestionCard";
+import { TextAnswer } from "@/components/form/TextAnswer";
 import type { FormOption } from "@/lib/data/schemas";
 
 const PRIVACY_HINT = "Please do not write your name, phone number or email here.";
@@ -153,24 +151,26 @@ export function EligibilityForm({
         error={univError}
         errorId="university-error"
       >
-        <select
-          id="university-select"
-          className="select-input"
-          value={university}
-          onChange={(e) => {
-            setUniversity(e.target.value);
-            setUnivError(null);
-          }}
-          aria-describedby={univError ? "university-error" : undefined}
-          aria-invalid={Boolean(univError)}
-        >
-          <option value="">Select your university</option>
-          {universities.map((opt) => (
-            <option key={opt.code} value={opt.code}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+        <span className="field-underline-wrap">
+          <select
+            id="university-select"
+            className="select-input"
+            value={university}
+            onChange={(e) => {
+              setUniversity(e.target.value);
+              setUnivError(null);
+            }}
+            aria-describedby={univError ? "university-error" : undefined}
+            aria-invalid={Boolean(univError)}
+          >
+            <option value="">Select your university</option>
+            {universities.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </span>
 
         {university === "other" && (
           <div className="conditional-field">
@@ -205,24 +205,26 @@ export function EligibilityForm({
         error={deptError}
         errorId="department-error"
       >
-        <select
-          id="department-select"
-          className="select-input"
-          value={department}
-          onChange={(e) => {
-            setDepartment(e.target.value);
-            setDeptError(null);
-          }}
-          aria-describedby={deptError ? "department-error" : undefined}
-          aria-invalid={Boolean(deptError)}
-        >
-          <option value="">Select your department</option>
-          {departments.map((opt) => (
-            <option key={opt.code} value={opt.code}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+        <span className="field-underline-wrap">
+          <select
+            id="department-select"
+            className="select-input"
+            value={department}
+            onChange={(e) => {
+              setDepartment(e.target.value);
+              setDeptError(null);
+            }}
+            aria-describedby={deptError ? "department-error" : undefined}
+            aria-invalid={Boolean(deptError)}
+          >
+            <option value="">Select your department</option>
+            {departments.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </span>
 
         {department === "other" && (
           <div className="conditional-field">
@@ -285,8 +287,13 @@ export function EligibilityForm({
       )}
 
       <div className="actions-bar">
-        <PrimaryButton type="submit" disabled={submitting}>
-          {submitting ? "Checking..." : "Next"}
+        <PrimaryButton
+          type="submit"
+          disabled={submitting}
+          loading={submitting}
+          loadingLabel="Checking..."
+        >
+          Next
         </PrimaryButton>
       </div>
     </form>

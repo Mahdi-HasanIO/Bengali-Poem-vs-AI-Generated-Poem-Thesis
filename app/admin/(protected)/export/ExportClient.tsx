@@ -75,7 +75,7 @@ export function ExportClient() {
           gap: "12px",
         }}
       >
-        <FormCard>
+        <FormCard clickable>
           <h2 className="admin-subheading">Complete</h2>
           <p className="admin-muted" style={{ marginBottom: "12px" }}>
             Raters with status = complete (main analysis).
@@ -90,7 +90,7 @@ export function ExportClient() {
           </div>
         </FormCard>
 
-        <FormCard>
+        <FormCard clickable>
           <h2 className="admin-subheading">Partial</h2>
           <p className="admin-muted" style={{ marginBottom: "12px" }}>
             Raters with status = partial (sensitivity analysis).
@@ -105,7 +105,7 @@ export function ExportClient() {
           </div>
         </FormCard>
 
-        <FormCard>
+        <FormCard clickable>
           <h2 className="admin-subheading">Archive</h2>
           <p className="admin-muted" style={{ marginBottom: "12px" }}>
             All raters (raw backup, never edited).

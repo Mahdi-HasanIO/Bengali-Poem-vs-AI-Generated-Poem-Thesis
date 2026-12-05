@@ -30,7 +30,11 @@ import { DELETE as deleteAdminSession, POST as postAdminSession } from "@/app/ap
 import { GET as getAdminOverview } from "@/app/api/admin/overview/route";
 import { GET as getAdminCoverage } from "@/app/api/admin/coverage/route";
 import { GET as getAdminRaters } from "@/app/api/admin/raters/route";
-import { GET as getAdminRaterDetail } from "@/app/api/admin/raters/[id]/route";
+import {
+  DELETE as deleteAdminRater,
+  GET as getAdminRaterDetail,
+} from "@/app/api/admin/raters/[id]/route";
+import { POST as postAdminBulkExclude } from "@/app/api/admin/raters/bulk-exclude/route";
 import { POST as postAdminFlagTest } from "@/app/api/admin/raters/[id]/flag-test/route";
 import { GET as getAdminResponses } from "@/app/api/admin/responses/route";
 import { GET as getAdminExport } from "@/app/api/admin/export/route";
@@ -431,6 +435,19 @@ describe("admin API integration (Firestore + Auth emulators)", () => {
       getAdminRaterDetail(makeReq("/api/admin/raters/R_aaaaaaaaaa"), {
         params: Promise.resolve({ id: "R_aaaaaaaaaa" }),
       }),
+      deleteAdminRater(
+        makeReq("/api/admin/raters/R_aaaaaaaaaa", {
+          method: "DELETE",
+          body: { confirm_rater_id: "R_aaaaaaaaaa" },
+        }),
+        { params: Promise.resolve({ id: "R_aaaaaaaaaa" }) }
+      ),
+      postAdminBulkExclude(
+        makeReq("/api/admin/raters/bulk-exclude", {
+          method: "POST",
+          body: { raterIds: ["R_aaaaaaaaaa"], excluded: true },
+        })
+      ),
       postAdminFlagTest(makeReq("/api/admin/raters/R_aaaaaaaaaa/flag-test", { method: "POST" }), {
         params: Promise.resolve({ id: "R_aaaaaaaaaa" }),
       }),
@@ -768,5 +785,79 @@ describe("admin API integration (Firestore + Auth emulators)", () => {
     expect((await ratersListRes.json()).items).toHaveLength(2);
     expect((await respListRes.json()).items).toHaveLength(2);
     expect((await auditListRes.json()).items.length).toBeGreaterThanOrEqual(5);
+
+    // Bulk exclude/restore + superadmin-only permanent delete
+    const adminCookie = await signInAsGoogleUser("helper-ops@example.com").catch(async () => {
+      await postAdminAdmins(
+        makeReq("/api/admin/admins", {
+          method: "POST",
+          cookie: superCookie,
+          body: { email: "helper-ops@example.com" },
+        })
+      );
+      return signInAsGoogleUser("helper-ops@example.com");
+    });
+
+    // Normal admin can bulk-exclude and bulk-restore
+    const bulkExRes = await postAdminBulkExclude(
+      makeReq("/api/admin/raters/bulk-exclude", {
+        method: "POST",
+        cookie: adminCookie,
+        body: { raterIds: [completeId], excluded: true },
+      })
+    );
+    expect(bulkExRes.status).toBe(200);
+    expect((await raterRef(completeId).get()).data()!.flags).toContain("test");
+
+    const bulkRestoreRes = await postAdminBulkExclude(
+      makeReq("/api/admin/raters/bulk-exclude", {
+        method: "POST",
+        cookie: adminCookie,
+        body: { raterIds: [completeId], excluded: false },
+      })
+    );
+    expect(bulkRestoreRes.status).toBe(200);
+    expect((await raterRef(completeId).get()).data()!.flags).not.toContain("test");
+
+    // Normal admin cannot delete permanently (403)
+    const normalDelRes = await deleteAdminRater(
+      makeReq(`/api/admin/raters/${testRaterId}`, {
+        method: "DELETE",
+        cookie: adminCookie,
+        body: { confirm_rater_id: testRaterId },
+      }),
+      { params: Promise.resolve({ id: testRaterId }) }
+    );
+    expect(normalDelRes.status).toBe(403);
+
+    // Wrong confirmation ID rejected (400)
+    const wrongConfRes = await deleteAdminRater(
+      makeReq(`/api/admin/raters/${testRaterId}`, {
+        method: "DELETE",
+        cookie: superCookie,
+        body: { confirm_rater_id: "R_wrong" },
+      }),
+      { params: Promise.resolve({ id: testRaterId }) }
+    );
+    expect(wrongConfRes.status).toBe(400);
+
+    // Superadmin permanently deletes testRaterId -> rater + responses deleted, summary rebuilt
+    const delRes = await deleteAdminRater(
+      makeReq(`/api/admin/raters/${testRaterId}`, {
+        method: "DELETE",
+        cookie: superCookie,
+        body: { confirm_rater_id: testRaterId },
+      }),
+      { params: Promise.resolve({ id: testRaterId }) }
+    );
+    expect(delRes.status).toBe(200);
+    expect((await delRes.json()).deleted_responses).toBe(13);
+    expect((await raterRef(testRaterId).get()).exists).toBe(false);
+
+    const ovAfterDel = await (
+      await getAdminOverview(makeReq("/api/admin/overview", { cookie: superCookie }))
+    ).json();
+    expect(ovAfterDel.counts.complete).toBe(1);
+    expect(ovAfterDel.counts.responses_complete).toBe(12);
   });
 });

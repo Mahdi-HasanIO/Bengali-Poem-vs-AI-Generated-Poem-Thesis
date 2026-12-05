@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FormCard, PrimaryButton } from "@/components/form";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
+import { formatAdminDateTime } from "@/lib/format";
 
 interface StudyConfigView {
   study_open: boolean;
@@ -117,10 +118,7 @@ export function SettingsClient() {
           "targets",
           `${config.targets.minimum} / ${config.targets.target} / ${config.targets.maximum}`,
         ],
-        [
-          "updated_at",
-          config.updated_at ? new Date(config.updated_at).toLocaleString() : "—",
-        ],
+        ["updated_at", formatAdminDateTime(config.updated_at)],
       ]
     : [];
 

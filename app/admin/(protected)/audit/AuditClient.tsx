@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { FormCard } from "@/components/form";
+import { formatAdminDateTime } from "@/lib/format";
 
 interface AuditRow {
   audit_id: string;
@@ -86,7 +87,7 @@ export function AuditClient() {
               <tbody>
                 {items.map((item) => (
                   <tr key={item.audit_id}>
-                    <td>{item.at ? new Date(item.at).toLocaleString() : "—"}</td>
+                    <td>{formatAdminDateTime(item.at)}</td>
                     <td>{item.email}</td>
                     <td>{item.action}</td>
                     <td>{item.detail}</td>

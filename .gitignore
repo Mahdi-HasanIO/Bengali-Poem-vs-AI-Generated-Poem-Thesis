@@ -34,9 +34,12 @@ yarn-error.log*
 .env*
 !.env.example
 
-# firebase emulator logs
+# firebase emulator logs & cache
 firestore-debug.log*
 firebase-debug.log*
+ui-debug.log*
+hub-default.log*
+.firebase/
 
 # vercel
 .vercel
@@ -48,8 +51,12 @@ next-env.d.ts
 # backups (sensitive raw exports and id_locks)
 /backups/
 
-# archived unused files
+# archived unused files & local agent skills
 _unused_for_now/
+.agents/
+.agent/
+skills-lock.json
+Performance pack (skill and brief)/
 
 # test reports & service account keys
 /playwright-report/

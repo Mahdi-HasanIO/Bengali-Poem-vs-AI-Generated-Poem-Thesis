@@ -1,5 +1,109 @@
 # Progress
 
+## Performance work done (2026-12-05, `PERFORMANCE_BRIEF.md`)
+
+Baseline before any change: `npm run lint` clean, `npm test` 33/33, `npm run test:int` 14/14 (all green). Full numbers, method and dropped ideas: `docs/PERFORMANCE.md`.
+
+### Results (emulator, real browser flow, per participant)
+- Firestore reads 91.5 → 25.5, writes 49.0 → 35.0, transactions 32 → 18.
+- "Next" between pairs: 2 requests → 1 request (POST p50 14 ms locally; before POST 17 ms + page 22 ms).
+- Burst of 200 starting together (human pauses): 175 / 200 failed → 0 failed, `background` p95 89 ms.
+
+### Changes (each measured, tests run after each)
+1. `shown_at` derived at submit from browser-measured `ms_since_shown` (clamped by `last_submitted_at`); pair page has no transaction and no write (`resolvePairForView`, `lib/study/timing.ts`).
+2. `/pair/[n]` sends all remaining pairs (poem texts only); `PairSequence.tsx` shows the next one after the answer is stored. Thank-you shown inline by `FinalForm` (`lib/study/copy.ts`).
+3. `getStudyConfig()` cached with `unstable_cache` + `React.cache`, tag invalidated by the admin switch; admin uses `getStudyConfigFresh()`.
+4. Assignment, finish and consent: optimistic commits (`commitOptimistic` in `lib/db/firestore.ts`) instead of locking transactions; `503 BUSY` + client retry on About you.
+5. Idempotency keys (`submit_id`) for `POST /api/response` and `POST /api/finish` (`lib/study/submit-id.ts`).
+6. Cold start: `preferRest` tried, not measurable on the emulator, not kept.
+7. Rater files import form components directly (no barrel): −1.2 to −1.4 KB gzip JS per page.
+8. `vercel.json` with `"regions": ["bom1"]`.
+
+### Measurement tooling added
+- `lib/db/metrics.ts`: transactions, attempts (retries), final failures; `runCountedTransaction`.
+- `app/api/debug/metrics/route.ts` (404 unless emulator + `BP_DEBUG_METRICS=1`).
+- `npm run perf` (`scripts/perf-run.sh`, `scripts/perf-http.ts`), `npm run perf:coldstart` (`scripts/perf-coldstart.sh`).
+- `scripts/simulate.ts`: `--concurrency N`, `--think-ms T`, route time p50/p95, transaction stats.
+- Rater route errors now log the numeric gRPC code (never messages).
+
+### Tests
+- New unit tests `tests/unit/timing.test.ts` (5). New integration tests: idempotent retries of all 14 answers and finish; 20 simultaneous assignments on nearly full pairs (no failure, coverage = recount, cap kept). New Playwright assertion: closing the study shows "This study is closed." to participants at once.
+- `tests/e2e/rater.spec.ts`: the axe helper now waits for running animations to finish; with client-side pair switching, axe could otherwise sample text halfway through the 150 ms fade-in and report a false contrast failure.
+- Final: `npm run lint` clean, `npm run build` clean, `npm test` 38/38, `npm run test:int` 16/16, `npm run test:e2e` 3/3 (run twice).
+
+### Known gaps
+- Production Firestore throughput on one hot document and real network latency cannot be measured on the emulator; see the deployed-site checklist in `docs/PERFORMANCE.md`.
+- With 200 participants pressing About-you in the very same second and no pause at all, the emulator assigns about 70 within the 20 s budget; the rest get `503 BUSY` and the page retries.
+
+## Sprint 5 done (Google-Forms-style response summary and motion polish)
+
+Baseline check before Sprint 5 changes: `npm run build` (clean), `npm run lint` (clean), `npm test` (27/27 unit tests), `npm run test:int` (13/13 emulator integration tests), and `npm run test:e2e` (3/3 Playwright tests) all green.
+
+### Files created or modified
+
+1. **Summary distributions & rebuild (`lib/study/release.ts`, `lib/study/summary.ts`, `lib/study/questions.ts`, `lib/db/`, `scripts/rebuild-summary.ts`)**
+   - `lib/study/release.ts`: extended `RaterAggData`, `SummaryDeltas`, `createEmptyAgg`, and `planRelease` with `stars_ai_dist`, `stars_real_dist`, `confidence_dist`, `preferred_ai`, and `familiar_with`.
+   - `lib/study/summary.ts`: added `createEmptySummaryData`, `createEmptyAnswersDist`, and `computeSummaryFromDocs` (recomputes full `counters/summary` from raw `raters` and `responses` documents, matching incremental rules).
+   - `lib/study/questions.ts`: added `STUDY_QUESTIONS`, `getQuestionDefinition`, `resolveQuestionOptions`, `formatOptionLabel`.
+   - `lib/db/types.ts`, `lib/db/operations.ts`, `lib/db/admin-operations.ts`, `lib/db/rebuild-summary.ts`, `lib/db/index.ts`:
+     - Updated `submitPairResponse` to increment the new `agg` distributions in the same single rater write.
+     - Updated `finishRater` and `releaseSingleRater` to merge `agg` distributions and (at finish only) background/final single-choice answers, `poetry_reading`, `poet_familiarity`, `free_text_counts`, and the 5 most recent non-empty free-text answers into the single `counters/summary` write.
+     - Added `getCompleteRaterStep` for 1-rater-per-step Individual navigation, and `computeSummaryFromFirestore` / `rebuildSummaryFromFirestore`.
+   - `scripts/rebuild-summary.ts` + `package.json` (`"rebuild-summary"`): runs freely on emulator; requires `--production` and typed/confirmed project ID (`--confirm <id>`) in production.
+   - `scripts/simulate.ts`: exported `runSimulation` and varied background/free-text fields deterministically without altering the PRNG sequence.
+
+2. **Admin APIs (`app/api/admin/overview`, `question`, `individual`)**
+   - `app/api/admin/overview/route.ts`: preserved all existing fields and 2-read budget (`config/study` + `counters/summary`), adding `summary_distributions`.
+   - `app/api/admin/question/route.ts`: cursor-paginated (20/page, newest first) individual answers per question, querying complete `raters` for rater questions and study `responses` for pair questions, never exposing `id_hash` or `session_token_hash`.
+   - `app/api/admin/individual/route.ts`: steps through complete raters one at a time (reading 1 rater + its responses per step).
+
+3. **Inline SVG charts & rebuilt Overview (`lib/charts/math.ts`, `components/admin/charts/`, `app/admin/(protected)/page.tsx`, `OverviewClient.tsx`)**
+   - `lib/charts/math.ts`: 6-colour muted colour-blind-safe WCAG AA palette, `computePiePercentages` (largest-remainder integer percentages summing to 100), `computePieGeometry`, `computeVerticalBarMetrics`.
+   - `components/admin/charts/PieChart.tsx` & `BarChart.tsx`: zero-dependency inline SVG charts with interactive hover/tap tooltips, full-circle single-option handling, `"No responses yet."` empty state, and accessible screen-reader text summaries + hidden data tables.
+   - `app/admin/(protected)/OverviewClient.tsx`: header with large `"N responses"` + in-progress/partial counts, `"Accepting responses"` switch with in-page `ConfirmDialog`, `"Download"` link to `/admin/export`, target progress bar, and **Summary** / **Question** / **Individual** tabs.
+
+4. **Motion & loading polish (`app/globals.css`, `components/MotionRipple.tsx`, `components/form/`, `app/(rater)/`, `app/admin/(protected)/`)**
+   - `app/globals.css` & `components/MotionRipple.tsx`: `--motion-fast` (`150ms`), `--motion-base` (`200ms`), `--motion-slow` (`300ms`), `cubic-bezier(0.4, 0, 0.2, 1)`, pointer ripple on buttons/radios/checkboxes/stars/tabs, centre-outward focus underline on text inputs/selects/textareas, light hover border/shadow lift on clickable cards, `--motion-slow` progress bar width transition, `150ms` pair content fade + non-smooth scroll-to-top, and `@media (prefers-reduced-motion: reduce)` (`0s` transitions/animations, static skeletons, no ripples).
+   - `components/form/PrimaryButton.tsx`, `FormCard.tsx`, `TextAnswer.tsx`, `PairForm.tsx`, `ConsentForm.tsx`, `EligibilityForm.tsx`, `AboutYouForm.tsx`, `FinalForm.tsx`: inline `"Saving..."` (and `"Checking..."` on eligibility) with 16px accent thin-ring spinner while disabled; immediate navigation on response.
+   - `app/(rater)/loading.tsx`, `app/(rater)/pair/[n]/loading.tsx`, `app/admin/(protected)/loading.tsx`, and `OverviewSkeleton`: layout-matched grey skeletons (`<= 1.2s` pulse, static under reduced motion).
+
+5. **Tests & documentation (`tests/`, `docs/`)**
+   - `tests/unit/charts.test.ts` (5 tests) and `tests/unit/summary-rebuild.test.ts` (1 test).
+   - `tests/integration/overview-summary.test.ts`: runs 150-rater simulation against Firestore emulator, verifies 2-read Overview budget, verifies every Summary number against full collection recount, verifies `rebuild-summary` parity, verifies Question tab pagination returns every complete rater once, and checks Individual stepping.
+   - `tests/e2e/admin.spec.ts`: tests Overview header, `"Accepting responses"` switch with confirmation, Summary/Question/Individual tabs, pie & bar charts, Individual Previous/Next, `prefers-reduced-motion: reduce` (`0s` computed durations), zero axe serious/critical issues across every admin page, and 360px/1280px screenshots (`docs/screenshots/09-admin-overview-360.png`, `09-admin-overview-1280.png`).
+   - Updated `docs/SPEC.md` (section 13 exceptions + section 17) and `docs/OPEN_QUESTIONS.md`.
+
+### Observed verification results
+- `npm run lint`: clean (0 errors, 0 warnings).
+- `npm run build`: clean (24 routes built).
+- `npm test`: **33/33** unit tests passing across 9 files.
+- `npm run test:int`: **14/14** integration tests passing across 3 files against Firestore + Auth emulators (including 150-rater simulation parity & 2-read Overview assertion).
+- `npm run test:e2e`: **3/3** Playwright E2E tests passing against Firestore + Auth emulators (`admin.spec.ts` + `rater.spec.ts` completing full 360px participant flow in 49.3s), zero serious/critical axe violations across all rater & admin pages, 360px zero horizontal overflow verified.
+
+## Sprint 5 plan (Google-Forms-style response summary and motion polish)
+
+Baseline check before Sprint 5 changes: `npm run build` (clean), `npm run lint` (clean), `npm test` (27/27 unit tests), `npm run test:int` (13/13 emulator integration tests), and `npm run test:e2e` (3/3 Playwright tests) all green.
+
+Plan:
+1. **Extend `counters/summary` & `rater.agg` + `scripts/rebuild-summary.ts`**:
+   - Extend `RaterAggData` (`lib/study/release.ts`) and `submitPairResponse` (`lib/db/operations.ts`) with `stars_ai_dist`, `stars_real_dist`, `confidence_dist`, `preferred_ai`, and `familiar_with` counts (still one rater write).
+   - Extend `SummaryDoc` (`lib/db/types.ts`) and `finishRater` / `releaseSingleRater` / `seedInitialDocs` (`lib/db/operations.ts`) to merge background/final single-choice counts (`answers.<field>.<option>`), scale distributions (`poetry_reading`, `poet_familiarity.<poet>`), `free_text_counts` + up to 5 recent non-empty free-text answers (`recent_decision_reasons`, `recent_comments`) for complete raters, and pair-level `agg` distributions on finish or release (no extra write operations).
+   - Add `computeSummaryFromDocs` and `scripts/rebuild-summary.ts` (runs freely on emulator; requires `--production` + typed/confirmed project ID in production).
+2. **Admin APIs (`/api/admin/overview`, `/api/admin/question`, `/api/admin/individual`)**:
+   - Extend `GET /api/admin/overview` with the new distributions under `summary_distributions` while preserving all existing keys and the exact 2-read budget (`config/study`, `counters/summary`).
+   - Add `GET /api/admin/question` for cursor-paginated individual answers (20 per page, newest first, complete raters only for rater questions, never exposing `id_hash` or `session_token_hash`).
+   - Add `GET /api/admin/individual` to step through complete raters one at a time (reading 1 rater + its responses per step).
+3. **Inline SVG chart components (`components/admin/charts/`)**:
+   - Restrained 6-colour colour-blind-safe WCAG AA palette, no external chart library, largest-remainder integer percentages summing to 100, single-option full circle and all-zero `"No responses yet."` handling, interactive hover/tap/focus tooltips, and screen-reader text summaries / hidden data tables.
+4. **Rebuild `/admin` Overview (`OverviewClient.tsx`)**:
+   - Header with large `"N responses"` + in-progress/partial counts, `"Accepting responses"` switch with `ConfirmDialog`, `"Download"` link to `/admin/export`, target progress bar, and 3 tabs (**Summary**, **Question**, **Individual**).
+5. **Motion & loading polish (participant + admin)**:
+   - CSS variables (`--motion-fast: 150ms`, `--motion-base: 200ms`, `--motion-slow: 300ms`, `cubic-bezier(0.4, 0, 0.2, 1)`), global `prefers-reduced-motion: reduce` override (`0s`), pointer ripple provider, centre-outward focus underline on text inputs/selects/textareas, clickable card hover lift, progress bar width transition, 150ms pair content fade + non-smooth scroll-to-top, inline `"Saving..."` + 16px accent ring spinner on `PrimaryButton`, and `loading.tsx` skeletons + chart-shaped loading skeletons.
+6. **Tests & verification**:
+   - Unit tests for chart components (bar heights, pie percentages summing to 100, all-zero, single-option, text summaries) and `rebuild-summary` consistency.
+   - Integration tests (emulator) verifying Overview 2-read budget, summary totals vs collection recount after 150-rater simulation, `rebuild-summary` parity, and Question tab pagination returning every complete rater once.
+   - Playwright E2E tests for Overview header/switch/3 tabs/charts, Individual Previous/Next, `prefers-reduced-motion: reduce` (`transition-duration: 0s`), axe checks on every admin page, 360px/1280px screenshots in `docs/screenshots/`, and full participant flow re-run.
+
 ## Cleanup: before
 
 - Workspace is not a git repository (`git status` -> `fatal: not a git repository`), so no "before cleanup" commit was needed.

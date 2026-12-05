@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth/admin";
 import { handleAdminRouteError } from "@/lib/api/admin-response";
 import {
-  getStudyConfig,
+  getStudyConfigFresh,
   releaseAllExpiredRaters,
   writeAdminAudit,
 } from "@/lib/db";
@@ -13,7 +13,7 @@ export const runtime = "nodejs";
 export async function POST(request: NextRequest) {
   try {
     const admin = await requireAdmin(request);
-    const config = await getStudyConfig();
+    const config = await getStudyConfigFresh();
     const nowMs = Date.now();
     const released = await releaseAllExpiredRaters(nowMs, config.reservation_hours);
 

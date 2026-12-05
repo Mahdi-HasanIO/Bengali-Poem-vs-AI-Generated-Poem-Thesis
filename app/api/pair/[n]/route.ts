@@ -1,13 +1,7 @@
 import type { NextRequest } from "next/server";
 import { getPairById, getSpecialItem } from "@/lib/data";
-import {
-  getStudyConfig,
-  releaseSingleRater,
-  stampPairShown,
-  StudyError,
-  timestampToIso,
-} from "@/lib/db";
-import { readRaterCredentials, verifySessionToken } from "@/lib/auth/rater";
+import { getStudyConfig, releaseSingleRater, resolvePairForView, StudyError } from "@/lib/db";
+import { readRater, readRaterCredentials } from "@/lib/auth/rater";
 import {
   apiError,
   handleRouteError,
@@ -40,12 +34,16 @@ export async function GET(
       return apiError(423, "STUDY_CLOSED", "This study is closed.");
     }
 
+    const rater = await readRater(request);
+    if (!rater) {
+      return apiError(401, "NO_SESSION", "Valid session cookie required.");
+    }
+
     const nowMs = Date.now();
-    let stamped: Awaited<ReturnType<typeof stampPairShown>>;
+    let assignment: ReturnType<typeof resolvePairForView>;
     try {
-      stamped = await stampPairShown({
-        raterId: creds.raterId,
-        verifyToken: (hash) => verifySessionToken(creds.token, hash),
+      assignment = resolvePairForView({
+        rater,
         displayOrder: n,
         nowMs,
         reservationHours: config.reservation_hours,
@@ -57,7 +55,6 @@ export async function GET(
       throw err;
     }
 
-    const { assignment, shownAt } = stamped;
     let poemA: string;
     let poemB: string;
 
@@ -87,7 +84,6 @@ export async function GET(
       type: assignment.type,
       poem_a: poemA,
       poem_b: poemB,
-      shown_at: timestampToIso(shownAt)!,
     });
   } catch (err) {
     return handleRouteError(err);

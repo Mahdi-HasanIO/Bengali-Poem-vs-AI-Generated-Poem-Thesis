@@ -1,15 +1,25 @@
 import "server-only";
-import { FieldValue, type Timestamp } from "firebase-admin/firestore";
+import { FieldPath, FieldValue } from "firebase-admin/firestore";
+import { revalidateTag, unstable_cache } from "next/cache";
+import { cache } from "react";
 import type { LlmType, PairCandidate, Side, StudyAssignmentItem } from "@/lib/study/assign";
 import { buildAssignment } from "@/lib/study/assign";
 import type { Rng } from "@/lib/study/rng";
 import {
+  FAMILIAR_WITH_KEYS,
+  SCALE_KEYS,
   createEmptyAgg,
   isRaterExpired,
+  normalizeFamiliarWith,
+  normalizeScale5,
   planRelease,
+  type FamiliarWithKey,
   type RaterAggData,
+  type ScaleKey,
 } from "@/lib/study/release";
+import { createEmptySummaryData, type SummaryAnswersDist } from "@/lib/study/summary";
 import { attentionPassed } from "@/lib/study/scoring";
+import { deriveShownAtMs } from "@/lib/study/timing";
 import type { Pair, StudyConfigFile } from "@/lib/data";
 import {
   coverageRef,
@@ -22,7 +32,12 @@ import {
   studyConfigRef,
   summaryRef,
 } from "./collections";
-import { getDb, timestampFromMillis } from "./firestore";
+import {
+  commitOptimistic,
+  getDb,
+  runCountedTransaction,
+  timestampFromMillis,
+} from "./firestore";
 import { recordRead, recordWrite } from "./metrics";
 import type {
   BrowserFamily,
@@ -46,7 +61,8 @@ export type StudyErrorCode =
   | "ALREADY_COMPLETE"
   | "SESSION_EXPIRED"
   | "STUDY_CLOSED"
-  | "ASSIGNMENT_FAILED";
+  | "ASSIGNMENT_FAILED"
+  | "BUSY";
 
 export class StudyError extends Error {
   readonly status: number;
@@ -124,14 +140,46 @@ function buildAggMergeIncrements(agg: RaterAggData): Record<string, unknown> {
     }
   }
 
+  const buildScalePatch = (dist?: Partial<Record<string, number>>) => {
+    if (!dist) return undefined;
+    const patch: Record<string, unknown> = {};
+    for (const k of SCALE_KEYS) {
+      const val = dist[k] ?? 0;
+      if (val !== 0) patch[k] = FieldValue.increment(val);
+    }
+    return Object.keys(patch).length > 0 ? patch : undefined;
+  };
+
+  const starsAiPatch = buildScalePatch(agg.stars_ai_dist);
+  const starsRealPatch = buildScalePatch(agg.stars_real_dist);
+  const confPatch = buildScalePatch(agg.confidence_dist);
+
+  const familiarWithPatch: Record<string, unknown> = {};
+  if (agg.familiar_with) {
+    for (const k of FAMILIAR_WITH_KEYS) {
+      const val = agg.familiar_with[k] ?? 0;
+      if (val !== 0) familiarWithPatch[k] = FieldValue.increment(val);
+    }
+  }
+
   const out: Record<string, unknown> = {};
   if (Object.keys(byLlmType).length > 0) out.by_llm_type = byLlmType;
   if (Object.keys(byLlm).length > 0) out.by_llm = byLlm;
   if (Object.keys(byPoet).length > 0) out.by_poet = byPoet;
+  if (starsAiPatch) out.stars_ai_dist = starsAiPatch;
+  if (starsRealPatch) out.stars_real_dist = starsRealPatch;
+  if (confPatch) out.confidence_dist = confPatch;
+  if ((agg.preferred_ai ?? 0) !== 0) {
+    out.preferred_ai = FieldValue.increment(agg.preferred_ai!);
+  }
+  if (Object.keys(familiarWithPatch).length > 0) {
+    out.familiar_with = familiarWithPatch;
+  }
   return out;
 }
 
-export async function getStudyConfig(): Promise<StudyConfigDoc> {
+/** Reads config/study from Firestore (1 read). Admin pages use this so they always show the stored value. */
+export async function getStudyConfigFresh(): Promise<StudyConfigDoc> {
   let snap;
   try {
     snap = await studyConfigRef().get();
@@ -149,6 +197,57 @@ export async function getStudyConfig(): Promise<StudyConfigDoc> {
     throw new Error("config/study document is missing. Run npm run seed-config first.");
   }
   return snap.data()!;
+}
+
+export const STUDY_CONFIG_CACHE_TAG = "study-config";
+/** Upper bound for how long a config change made outside the admin UI (seed script) takes to apply. */
+export const STUDY_CONFIG_CACHE_SECONDS = 30;
+
+type CachedConfig = Omit<StudyConfigDoc, "updated_at"> & { updated_at_ms: number | null };
+
+const getCachedConfigData = unstable_cache(
+  async (): Promise<CachedConfig> => {
+    const { updated_at, ...rest } = await getStudyConfigFresh();
+    return { ...rest, updated_at_ms: updated_at ? updated_at.toMillis() : null };
+  },
+  ["study-config-v1"],
+  { tags: [STUDY_CONFIG_CACHE_TAG], revalidate: STUDY_CONFIG_CACHE_SECONDS }
+);
+
+function isOutsideNextCacheScope(err: unknown): boolean {
+  return err instanceof Error && /incrementalCache missing/i.test(err.message);
+}
+
+/**
+ * config/study for participant requests: served from the Next.js data cache
+ * (shared across requests and instances on Vercel), so most requests cost 0
+ * Firestore reads. The admin "Study open" switch invalidates it at once
+ * (invalidateStudyConfigCache); other writes apply within STUDY_CONFIG_CACHE_SECONDS.
+ * Outside a Next.js server (scripts, tests) it reads Firestore directly.
+ * React.cache dedupes calls within one request.
+ */
+export const getStudyConfig = cache(async (): Promise<StudyConfigDoc> => {
+  let data: CachedConfig;
+  try {
+    data = await getCachedConfigData();
+  } catch (err) {
+    if (isOutsideNextCacheScope(err)) return getStudyConfigFresh();
+    throw err;
+  }
+  const { updated_at_ms, ...rest } = data;
+  return {
+    ...rest,
+    updated_at: timestampFromMillis(updated_at_ms ?? 0),
+  };
+});
+
+/** Call after writing config/study from a route handler. No-op outside a Next.js server. */
+export function invalidateStudyConfigCache(): void {
+  try {
+    revalidateTag(STUDY_CONFIG_CACHE_TAG, { expire: 0 });
+  } catch {
+    // Outside a Next.js request (scripts/tests): nothing is cached there.
+  }
 }
 
 export async function getCoverage(): Promise<CoverageDoc | null> {
@@ -187,7 +286,6 @@ export async function createRaterWithConsent(params: {
   browserFamily: BrowserFamily;
   nowMs: number;
 }): Promise<RaterDoc> {
-  const db = getDb();
   const nowTs = timestampFromMillis(params.nowMs);
 
   const raterDoc: RaterDoc = {
@@ -231,9 +329,12 @@ export async function createRaterWithConsent(params: {
     thanked_at: null,
   };
 
-  await db.runTransaction(async (tx) => {
-    tx.create(raterRef(params.raterId), raterDoc);
-    tx.set(
+  // Writes only (no reads), so an atomic batch instead of a transaction: no locks
+  // to wait for when many people consent at the same moment.
+  await commitOptimistic("consent", async () => {
+    const batch = getDb().batch();
+    batch.create(raterRef(params.raterId), raterDoc);
+    batch.set(
       summaryRef(),
       {
         in_progress: FieldValue.increment(1),
@@ -241,6 +342,7 @@ export async function createRaterWithConsent(params: {
       } as unknown as Partial<SummaryDoc>,
       { merge: true }
     );
+    return { batch, result: undefined };
   });
   recordWrite(2);
 
@@ -258,10 +360,9 @@ export async function claimEligibility(params: {
   nowMs: number;
   reservationHours: number;
 }): Promise<void> {
-  const db = getDb();
   const nowTs = timestampFromMillis(params.nowMs);
 
-  const outcome = await db.runTransaction(async (tx) => {
+  const outcome = await runCountedTransaction(async (tx) => {
     const raterSnap = await tx.get(raterRef(params.raterId));
     recordRead(1);
     if (!raterSnap.exists) {
@@ -396,10 +497,9 @@ export async function releaseSingleRater(
   nowMs: number,
   reservationHours: number
 ): Promise<{ released: boolean; rater: RaterDoc | null }> {
-  const db = getDb();
   const nowTs = timestampFromMillis(nowMs);
 
-  return db.runTransaction(async (tx) => {
+  return runCountedTransaction(async (tx) => {
     const raterSnap = await tx.get(raterRef(raterId));
     recordRead(1);
     if (!raterSnap.exists) {
@@ -530,14 +630,19 @@ export async function assignRaterBackground(params: {
   const db = getDb();
   const nowTs = timestampFromMillis(params.nowMs);
 
-  return db.runTransaction(async (tx) => {
-    const raterSnap = await tx.get(raterRef(params.raterId));
-    recordRead(1);
+  // Optimistic commit instead of a locking transaction: many raters can start at
+  // the same moment and all of them touch counters/coverage. The assignment is
+  // computed from the coverage that was read and committed only if coverage (and
+  // the rater) are unchanged since that read, so the cap and page-1 rules are
+  // applied to the exact state they change. Otherwise: fresh read and retry.
+  const outcome = await commitOptimistic("assignment", async () => {
+    const [raterSnap, coverageSnap] = await db.getAll(raterRef(params.raterId), coverageRef());
+    recordRead(2);
     if (!raterSnap.exists) {
       throw new StudyError(401, "NO_SESSION", "Rater session does not exist.");
     }
 
-    const rater = raterSnap.data()!;
+    const rater = raterSnap.data() as RaterDoc;
     if (params.verifyToken && !params.verifyToken(rater.session_token_hash)) {
       throw new StudyError(401, "NO_SESSION", "Invalid session token.");
     }
@@ -569,12 +674,13 @@ export async function assignRaterBackground(params: {
 
     // Idempotent if already assigned
     if (rater.assignments.length > 0) {
-      return { rater, alreadyAssigned: true };
+      return { result: { rater, alreadyAssigned: true, writes: 0 } };
     }
 
-    const coverageSnap = await tx.get(coverageRef());
-    recordRead(1);
-    const coverageMap = coverageSnap.exists ? coverageSnap.data()!.pairs : {};
+    if (!coverageSnap.exists) {
+      throw new Error("counters/coverage document is missing. Run npm run seed-config first.");
+    }
+    const coverageMap = (coverageSnap.data() as CoverageDoc).pairs ?? {};
 
     const { items, counterDeltas } = buildAssignment({
       pairs: params.pairs,
@@ -600,114 +706,81 @@ export async function assignRaterBackground(params: {
       agg: rater.agg ?? createEmptyAgg(),
     };
 
-    tx.update(raterRef(params.raterId), raterUpdate);
-    recordWrite(1);
-
-    const pairsPatch: Record<string, Record<string, unknown>> = {};
+    // Field-path increments (FieldPath, so any pair id is safe) on the coverage map.
+    const coverageArgs: unknown[] = [];
     for (const delta of counterDeltas) {
-      const entry: Record<string, unknown> = {
-        total: FieldValue.increment(delta.total),
-      };
+      coverageArgs.push(new FieldPath("pairs", delta.pair_id, "total"), FieldValue.increment(delta.total));
       if (delta.page1 !== 0) {
-        entry.page1 = FieldValue.increment(delta.page1);
+        coverageArgs.push(new FieldPath("pairs", delta.pair_id, "page1"), FieldValue.increment(delta.page1));
       }
-      pairsPatch[delta.pair_id] = entry;
     }
 
-    tx.set(
+    const batch = db.batch();
+    batch.update(raterRef(params.raterId), raterUpdate, {
+      lastUpdateTime: raterSnap.updateTime!,
+    });
+    batch.update(
       coverageRef(),
-      {
-        pairs: pairsPatch,
-        updated_at: nowTs,
-      } as unknown as Partial<CoverageDoc>,
-      { merge: true }
+      "updated_at",
+      nowTs,
+      ...coverageArgs,
+      { lastUpdateTime: coverageSnap.updateTime! }
     );
-    recordWrite(1);
-
     return {
-      rater: { ...rater, ...raterUpdate },
-      alreadyAssigned: false,
+      batch,
+      result: { rater: { ...rater, ...raterUpdate }, alreadyAssigned: false, writes: 2 },
     };
-  });
+  }, { deadlineMs: 20_000, maxDelayMs: 400 });
+
+  recordWrite(outcome.writes);
+  return { rater: outcome.rater, alreadyAssigned: outcome.alreadyAssigned };
 }
 
-export async function stampPairShown(params: {
-  raterId: string;
-  verifyToken?: (expectedHash: string) => boolean;
+/**
+ * Checks that pair `displayOrder` may be shown to this rater (pure, no I/O, no write).
+ * Same rules as before: in progress, not expired, assigned, n == current_position,
+ * not answered. shown_at is no longer stamped here (see deriveShownAtMs).
+ */
+export function resolvePairForView(params: {
+  rater: RaterDoc;
   displayOrder: number;
   nowMs: number;
   reservationHours: number;
-}): Promise<{ rater: RaterDoc; assignment: RaterAssignmentDoc; shownAt: Timestamp }> {
-  const db = getDb();
-  const nowTs = timestampFromMillis(params.nowMs);
-
-  return db.runTransaction(async (tx) => {
-    const raterSnap = await tx.get(raterRef(params.raterId));
-    recordRead(1);
-    if (!raterSnap.exists) {
-      throw new StudyError(401, "NO_SESSION", "Rater session does not exist.");
-    }
-
-    const rater = raterSnap.data()!;
-    if (params.verifyToken && !params.verifyToken(rater.session_token_hash)) {
-      throw new StudyError(401, "NO_SESSION", "Invalid session token.");
-    }
-    if (rater.status === "complete") {
-      throw new StudyError(409, "ALREADY_COMPLETE", "Study already completed.");
-    }
-    if (rater.status === "partial") {
-      throw new StudyError(410, "SESSION_EXPIRED", "Session has expired.");
-    }
-    if (
-      isRaterExpired(
-        {
-          status: rater.status,
-          session_started_at: rater.session_started_at.toMillis(),
-        },
-        params.nowMs,
-        params.reservationHours
-      )
-    ) {
-      throw new StudyError(410, "SESSION_EXPIRED", "Session has expired.");
-    }
-
-    if (rater.assignments.length !== 14) {
-      throw new StudyError(409, "WRONG_POSITION", "Background step not completed.");
-    }
-
-    const assignment = rater.assignments[params.displayOrder];
-    if (!assignment) {
-      throw new StudyError(409, "WRONG_POSITION", "Invalid pair position.");
-    }
-    if (assignment.answered) {
-      throw new StudyError(409, "ALREADY_ANSWERED", "This pair has already been answered.");
-    }
-    if (params.displayOrder !== rater.current_position) {
-      throw new StudyError(
-        409,
-        "WRONG_POSITION",
-        `Expected position ${rater.current_position}, got ${params.displayOrder}.`
-      );
-    }
-
-    if (assignment.shown_at !== null) {
-      return { rater, assignment, shownAt: assignment.shown_at };
-    }
-
-    const updatedAssignments = rater.assignments.map((item, idx) =>
-      idx === params.displayOrder ? { ...item, shown_at: nowTs } : item
+}): RaterAssignmentDoc {
+  const { rater } = params;
+  if (rater.status === "complete") {
+    throw new StudyError(409, "ALREADY_COMPLETE", "Study already completed.");
+  }
+  if (rater.status === "partial") {
+    throw new StudyError(410, "SESSION_EXPIRED", "Session has expired.");
+  }
+  if (
+    isRaterExpired(
+      { status: rater.status, session_started_at: rater.session_started_at.toMillis() },
+      params.nowMs,
+      params.reservationHours
+    )
+  ) {
+    throw new StudyError(410, "SESSION_EXPIRED", "Session has expired.");
+  }
+  if (rater.assignments.length !== 14) {
+    throw new StudyError(409, "WRONG_POSITION", "Background step not completed.");
+  }
+  const assignment = rater.assignments[params.displayOrder];
+  if (!assignment) {
+    throw new StudyError(409, "WRONG_POSITION", "Invalid pair position.");
+  }
+  if (assignment.answered) {
+    throw new StudyError(409, "ALREADY_ANSWERED", "This pair has already been answered.");
+  }
+  if (params.displayOrder !== rater.current_position) {
+    throw new StudyError(
+      409,
+      "WRONG_POSITION",
+      `Expected position ${rater.current_position}, got ${params.displayOrder}.`
     );
-
-    tx.update(raterRef(params.raterId), { assignments: updatedAssignments });
-    recordWrite(1);
-
-    const updatedAssignment = updatedAssignments[params.displayOrder]!;
-    return {
-      rater: { ...rater, assignments: updatedAssignments },
-      assignment: updatedAssignment,
-      shownAt: nowTs,
-    };
-  });
+  }
+  return assignment;
 }
 
 export interface SubmitAnswerInput {
@@ -720,6 +793,8 @@ export interface SubmitAnswerInput {
 }
 
 export interface SubmitTimingInput {
+  /** Milliseconds the pair has been on screen, measured in the browser. Optional for older clients. */
+  ms_since_shown?: number;
   ms_to_first_answer: number;
   active_ms: number;
   hidden_ms: number;
@@ -736,11 +811,12 @@ export async function submitPairResponse(params: {
   nowMs: number;
   reservationHours: number;
   getPairById: (pairId: string) => Pair | undefined;
+  /** Idempotency key chosen by the browser for this pair view (optional for older clients). */
+  submitId?: string;
 }): Promise<{ nextPosition: number; done: boolean }> {
-  const db = getDb();
   const submittedTs = timestampFromMillis(params.nowMs);
 
-  return db.runTransaction(async (tx) => {
+  return runCountedTransaction(async (tx) => {
     const raterSnap = await tx.get(raterRef(params.raterId));
     recordRead(1);
     if (!raterSnap.exists) {
@@ -750,6 +826,15 @@ export async function submitPairResponse(params: {
     const rater = raterSnap.data()!;
     if (params.verifyToken && !params.verifyToken(rater.session_token_hash)) {
       throw new StudyError(401, "NO_SESSION", "Invalid session token.");
+    }
+    // Same answer sent again (retry after a lost reply, double submit): it is
+    // already stored once, so return the same result and write nothing.
+    if (
+      params.submitId &&
+      rater.last_submit_id === params.submitId &&
+      rater.last_submit_order === params.displayOrder
+    ) {
+      return { nextPosition: params.displayOrder + 1, done: params.displayOrder === 13 };
     }
     if (rater.status === "complete") {
       throw new StudyError(409, "ALREADY_COMPLETE", "Study already completed.");
@@ -789,8 +874,17 @@ export async function submitPairResponse(params: {
       );
     }
 
-    const shownTs = assignment.shown_at ?? submittedTs;
-    const shownMs = shownTs.toMillis();
+    // shown_at (no write when the pair is shown): the browser reports how long the
+    // pair has been on screen (ms_since_shown); the server clamps it between the
+    // previous submit (or assignment) time and now. A value stamped by an older
+    // version of the app (assignment.shown_at) wins when present.
+    const shownMs = deriveShownAtMs({
+      stampedMs: assignment.shown_at ? assignment.shown_at.toMillis() : null,
+      lowerBoundMs: (rater.last_submitted_at ?? rater.assigned_at ?? rater.session_started_at).toMillis(),
+      submittedMs: params.nowMs,
+      msSinceShown: params.timing.ms_since_shown,
+    });
+    const shownTs = timestampFromMillis(shownMs);
     const elapsedMs = Math.max(0, params.nowMs - shownMs);
     const clampedFirstMs = Math.min(Math.max(0, params.timing.ms_to_first_answer), elapsedMs);
     const firstAnswerTs = timestampFromMillis(shownMs + clampedFirstMs);
@@ -804,6 +898,9 @@ export async function submitPairResponse(params: {
       tx.update(raterRef(params.raterId), {
         assignments: updatedAssignments,
         current_position: nextPosition,
+        last_submitted_at: submittedTs,
+        last_submit_id: params.submitId ?? null,
+        last_submit_order: params.displayOrder,
       });
       recordWrite(1);
       return { nextPosition, done: false };
@@ -821,6 +918,11 @@ export async function submitPairResponse(params: {
       },
       by_llm: { ...rater.agg.by_llm },
       by_poet: { ...rater.agg.by_poet },
+      stars_ai_dist: normalizeScale5(rater.agg.stars_ai_dist),
+      stars_real_dist: normalizeScale5(rater.agg.stars_real_dist),
+      confidence_dist: normalizeScale5(rater.agg.confidence_dist),
+      preferred_ai: rater.agg.preferred_ai ?? 0,
+      familiar_with: normalizeFamiliarWith(rater.agg.familiar_with),
     };
 
     if (assignment.type === "study") {
@@ -875,6 +977,17 @@ export async function submitPairResponse(params: {
       typeBucket.correct += isCorrect;
       nextAgg.by_llm[pair.llm] = (nextAgg.by_llm[pair.llm] ?? 0) + 1;
       nextAgg.by_poet[pair.poet] = (nextAgg.by_poet[pair.poet] ?? 0) + 1;
+      const aiKey = String(starsAi) as ScaleKey;
+      const realKey = String(starsReal) as ScaleKey;
+      const confKey = String(params.answers.confidence) as ScaleKey;
+      const famKey = params.answers.familiar_with as FamiliarWithKey;
+      nextAgg.stars_ai_dist![aiKey] += 1;
+      nextAgg.stars_real_dist![realKey] += 1;
+      nextAgg.confidence_dist![confKey] += 1;
+      if (params.answers.preferred === assignment.ai_position) {
+        nextAgg.preferred_ai = (nextAgg.preferred_ai ?? 0) + 1;
+      }
+      nextAgg.familiar_with![famKey] += 1;
     } else {
       // Attention check item
       const itemId = assignment.item_id ?? "ATTN_1";
@@ -911,12 +1024,38 @@ export async function submitPairResponse(params: {
     tx.update(raterRef(params.raterId), {
       assignments: updatedAssignments,
       current_position: nextPosition,
+      last_submitted_at: submittedTs,
+      last_submit_id: params.submitId ?? null,
+      last_submit_order: params.displayOrder,
       agg: nextAgg,
     });
     recordWrite(2);
 
     return { nextPosition, done: params.displayOrder === 13 };
   });
+}
+
+/**
+ * Flattens a nested patch ({a: {b: increment(1)}}) into update() arguments
+ * [FieldPath("a","b"), increment(1), ...] so update() only touches those leaves
+ * (an update() with a nested object would replace the whole map).
+ */
+function toFieldPathArgs(patch: Record<string, unknown>, prefix: string[] = []): unknown[] {
+  const out: unknown[] = [];
+  for (const [key, value] of Object.entries(patch)) {
+    const path = [...prefix, key];
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Object.getPrototypeOf(value) === Object.prototype
+    ) {
+      out.push(...toFieldPathArgs(value as Record<string, unknown>, path));
+    } else {
+      out.push(new FieldPath(...path), value);
+    }
+  }
+  return out;
 }
 
 export async function finishRater(params: {
@@ -928,20 +1067,46 @@ export async function finishRater(params: {
   nowMs: number;
   reservationHours: number;
   brokenSide: Side;
+  /** Idempotency key chosen by the browser (optional for older clients). */
+  submitId?: string;
 }): Promise<{ status: "complete"; attentionPassed: boolean }> {
   const db = getDb();
   const nowTs = timestampFromMillis(params.nowMs);
+  const trimmedReason = params.decisionReason.trim();
+  const trimmedComment = params.comment.trim();
+  const needsSummaryRead = trimmedReason.length > 0 || trimmedComment.length > 0;
 
-  return db.runTransaction(async (tx) => {
-    const raterSnap = await tx.get(raterRef(params.raterId));
-    recordRead(1);
+  // Optimistic commit (no read locks): counters/summary is written by every
+  // participant, so a locking transaction that reads it aborts under a burst.
+  // The rater update is conditional on the rater being unchanged since it was
+  // read (exactly one finish can win); the summary update is conditional on the
+  // summary being unchanged only when its recent free-text lists were read.
+  const outcome = await commitOptimistic("finish", async () => {
+    const [raterSnap, summarySnap] = needsSummaryRead
+      ? await db.getAll(raterRef(params.raterId), summaryRef())
+      : [await raterRef(params.raterId).get(), null];
+    recordRead(needsSummaryRead ? 2 : 1);
     if (!raterSnap.exists) {
       throw new StudyError(401, "NO_SESSION", "Rater session does not exist.");
     }
 
-    const rater = raterSnap.data()!;
+    const rater = raterSnap.data() as RaterDoc;
     if (params.verifyToken && !params.verifyToken(rater.session_token_hash)) {
       throw new StudyError(401, "NO_SESSION", "Invalid session token.");
+    }
+    if (
+      rater.status === "complete" &&
+      params.submitId &&
+      rater.finish_submit_id === params.submitId
+    ) {
+      // Repeat of the finish that was already saved: same result, no write.
+      return {
+        result: {
+          status: "complete" as const,
+          attentionPassed: rater.attention_passed === true,
+          wrote: false,
+        },
+      };
     }
     if (rater.status === "complete") {
       throw new StudyError(409, "ALREADY_COMPLETE", "Study already completed.");
@@ -978,11 +1143,14 @@ export async function finishRater(params: {
       throw new Error(`Missing attention assignment for rater ${params.raterId}`);
     }
     const attnNn = String(attnAssignment.display_order).padStart(2, "0");
-    const attnRespSnap = await tx.get(responseRef(`${params.raterId}_${attnNn}`));
+    const attnRespSnap = await responseRef(`${params.raterId}_${attnNn}`).get();
     recordRead(1);
     if (!attnRespSnap.exists) {
       throw new Error(`Missing attention response ${params.raterId}_${attnNn}`);
     }
+
+    const existingSummary: SummaryDoc | null =
+      summarySnap && summarySnap.exists ? (summarySnap.data() as SummaryDoc) : null;
 
     const attnResp = attnRespSnap.data()!;
     const passed = attentionPassed(
@@ -994,16 +1162,45 @@ export async function finishRater(params: {
       params.brokenSide
     );
 
-    tx.update(raterRef(params.raterId), {
-      status: "complete",
-      finished_at: nowTs,
-      thanked_at: nowTs,
-      poet_familiarity: params.poetFamiliarity,
-      decision_reason: params.decisionReason,
-      comment: params.comment,
-      attention_passed: passed,
-    });
-    recordWrite(1);
+    const batch = db.batch();
+    batch.update(
+      raterRef(params.raterId),
+      {
+        status: "complete",
+        finished_at: nowTs,
+        thanked_at: nowTs,
+        poet_familiarity: params.poetFamiliarity,
+        decision_reason: params.decisionReason,
+        comment: params.comment,
+        attention_passed: passed,
+        finish_submit_id: params.submitId ?? null,
+      },
+      { lastUpdateTime: raterSnap.updateTime! }
+    );
+
+    const answersPatch: Partial<Record<keyof SummaryAnswersDist, Record<string, unknown>>> = {};
+    const addAnswerInc = (field: keyof SummaryAnswersDist, value: string | null | undefined) => {
+      if (!value) return;
+      answersPatch[field] = { [value]: FieldValue.increment(1) };
+    };
+    addAnswerInc("university", rater.university);
+    addAnswerInc("department", rater.department);
+    addAnswerInc("age_band", rater.age_band);
+    addAnswerInc("education_level", rater.education_level);
+    if (rater.lit_background !== null) {
+      addAnswerInc("lit_background", rater.lit_background ? "yes" : "no");
+    }
+    addAnswerInc("bangla_reading", rater.bangla_reading);
+    addAnswerInc("poetry_writing", rater.poetry_writing);
+    addAnswerInc("ai_use", rater.ai_use);
+    addAnswerInc("first_language", rater.first_language);
+    addAnswerInc("gender", rater.gender);
+    addAnswerInc("participated_before", rater.participated_before);
+
+    const poetFamPatch: Record<string, Record<string, unknown>> = {};
+    for (const [poet, score] of Object.entries(params.poetFamiliarity)) {
+      poetFamPatch[poet] = { [String(score)]: FieldValue.increment(1) };
+    }
 
     const summaryPatch: Record<string, unknown> = {
       in_progress: FieldValue.increment(-1),
@@ -1012,6 +1209,35 @@ export async function finishRater(params: {
       updated_at: nowTs,
       ...buildAggMergeIncrements(rater.agg),
     };
+    if (Object.keys(answersPatch).length > 0) {
+      summaryPatch.answers = answersPatch;
+    }
+    if (rater.poetry_reading !== null) {
+      summaryPatch.poetry_reading = {
+        [String(rater.poetry_reading)]: FieldValue.increment(1),
+      };
+    }
+    if (Object.keys(poetFamPatch).length > 0) {
+      summaryPatch.poet_familiarity = poetFamPatch;
+    }
+    const freeTextCountsPatch: Record<string, unknown> = {};
+    if (trimmedReason.length > 0) {
+      freeTextCountsPatch.decision_reason = FieldValue.increment(1);
+      summaryPatch.recent_decision_reasons = [
+        trimmedReason,
+        ...(existingSummary?.recent_decision_reasons ?? []),
+      ].slice(0, 5);
+    }
+    if (trimmedComment.length > 0) {
+      freeTextCountsPatch.comment = FieldValue.increment(1);
+      summaryPatch.recent_comments = [
+        trimmedComment,
+        ...(existingSummary?.recent_comments ?? []),
+      ].slice(0, 5);
+    }
+    if (Object.keys(freeTextCountsPatch).length > 0) {
+      summaryPatch.free_text_counts = freeTextCountsPatch;
+    }
     if (!passed) {
       summaryPatch.attention_failed = FieldValue.increment(1);
     }
@@ -1019,11 +1245,24 @@ export async function finishRater(params: {
       summaryPatch.flagged_participated_before = FieldValue.increment(1);
     }
 
-    tx.set(summaryRef(), summaryPatch as Partial<SummaryDoc>, { merge: true });
-    recordWrite(1);
+    if (summarySnap && summarySnap.exists) {
+      // The recent lists were computed from this exact summary: commit only if unchanged.
+      const [firstPath, firstValue, ...rest] = toFieldPathArgs(summaryPatch);
+      batch.update(summaryRef(), firstPath as FieldPath, firstValue, ...rest, {
+        lastUpdateTime: summarySnap.updateTime!,
+      });
+    } else {
+      batch.set(summaryRef(), summaryPatch as Partial<SummaryDoc>, { merge: true });
+    }
 
-    return { status: "complete", attentionPassed: passed };
+    return {
+      batch,
+      result: { status: "complete" as const, attentionPassed: passed, wrote: true },
+    };
   });
+
+  if (outcome.wrote) recordWrite(2);
+  return { status: outcome.status, attentionPassed: outcome.attentionPassed };
 }
 
 export async function seedInitialDocs(params: {
@@ -1070,29 +1309,9 @@ export async function seedInitialDocs(params: {
   }
 
   if (force || !summarySnap.exists) {
-    const byLlm: Record<string, number> = {};
-    for (const m of params.models) {
-      byLlm[m.model_id] = 0;
-    }
-    const byPoet: Record<string, number> = {};
-    for (const poet of params.poetNames) {
-      byPoet[poet] = 0;
-    }
+    const emptySummary = createEmptySummaryData(params.models, params.poetNames);
     const summaryDoc: SummaryDoc = {
-      in_progress: 0,
-      complete: 0,
-      partial: 0,
-      attention_failed: 0,
-      flagged_participated_before: 0,
-      blocked_duplicate_id: 0,
-      responses_complete: 0,
-      responses_partial: 0,
-      by_llm_type: {
-        "Bangla-specific": { n: 0, stars_ai_sum: 0, stars_real_sum: 0, correct: 0 },
-        Multilingual: { n: 0, stars_ai_sum: 0, stars_real_sum: 0, correct: 0 },
-      },
-      by_llm: byLlm,
-      by_poet: byPoet,
+      ...emptySummary,
       updated_at: nowTs,
     };
     await summaryRef().set(summaryDoc);

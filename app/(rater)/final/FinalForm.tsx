@@ -1,15 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  FormCard,
-  GridQuestion,
-  HeaderCard,
-  PrimaryButton,
-  QuestionCard,
-  TextAnswer,
-} from "@/components/form";
+import { FormCard } from "@/components/form/FormCard";
+import { GridQuestion } from "@/components/form/GridQuestion";
+import { HeaderCard } from "@/components/form/HeaderCard";
+import { MessageCard } from "@/components/form/MessageCard";
+import { PrimaryButton } from "@/components/form/PrimaryButton";
+import { QuestionCard } from "@/components/form/QuestionCard";
+import { TextAnswer } from "@/components/form/TextAnswer";
+import { THANK_YOU_MESSAGE } from "@/lib/study/copy";
+import { newSubmitId } from "@/lib/study/submit-id";
 
 const PRIVACY_HINT = "Please do not write your name, phone number or email here.";
 
@@ -20,6 +21,8 @@ export function FinalForm({ poets }: { poets: readonly string[] }) {
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [finished, setFinished] = useState(false);
+  const submitIdRef = useRef<string | null>(null);
 
   const allPoetsAnswered = poets.every((p) => typeof familiarity[p] === "number");
 
@@ -35,6 +38,7 @@ export function FinalForm({ poets }: { poets: readonly string[] }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          submit_id: (submitIdRef.current ??= newSubmitId()),
           poet_familiarity: familiarity,
           decision_reason: decisionReason.trim(),
           comment: comment.trim(),
@@ -42,8 +46,10 @@ export function FinalForm({ poets }: { poets: readonly string[] }) {
       });
 
       if (res.ok) {
-        router.replace("/thanks");
-        router.refresh();
+        // Same text as /thanks, shown without another page render; the URL follows
+        // so a reload lands on the server-checked /thanks page.
+        window.history.replaceState(null, "", "/thanks");
+        setFinished(true);
         return;
       }
 
@@ -65,6 +71,14 @@ export function FinalForm({ poets }: { poets: readonly string[] }) {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (finished) {
+    return (
+      <div className="study-form-column">
+        <MessageCard message={THANK_YOU_MESSAGE} />
+      </div>
+    );
   }
 
   return (
@@ -134,8 +148,13 @@ export function FinalForm({ poets }: { poets: readonly string[] }) {
       )}
 
       <div className="actions-bar">
-        <PrimaryButton type="submit" disabled={!allPoetsAnswered || submitting}>
-          {submitting ? "Submitting..." : "Submit"}
+        <PrimaryButton
+          type="submit"
+          disabled={!allPoetsAnswered || submitting}
+          loading={submitting}
+          loadingLabel="Saving..."
+        >
+          Submit
         </PrimaryButton>
       </div>
     </form>

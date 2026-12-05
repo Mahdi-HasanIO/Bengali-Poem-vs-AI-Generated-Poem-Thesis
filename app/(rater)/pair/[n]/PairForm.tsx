@@ -2,27 +2,27 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  FormCard,
-  LinearScale,
-  PoemCard,
-  PrimaryButton,
-  ProgressBar,
-  QuestionCard,
-  RadioGroup,
-  StarRating,
-} from "@/components/form";
+import { FormCard } from "@/components/form/FormCard";
+import { LinearScale } from "@/components/form/LinearScale";
+import { PoemCard } from "@/components/form/PoemCard";
+import { PrimaryButton } from "@/components/form/PrimaryButton";
+import { ProgressBar } from "@/components/form/ProgressBar";
+import { QuestionCard } from "@/components/form/QuestionCard";
+import { RadioGroup } from "@/components/form/RadioGroup";
+import { StarRating } from "@/components/form/StarRating";
+import { newSubmitId } from "@/lib/study/submit-id";
 
 export function PairForm({
   displayOrder,
-  pairType,
   poemA,
   poemB,
+  onSaved,
 }: {
   displayOrder: number;
-  pairType: "practice" | "study" | "attention";
   poemA: string;
   poemB: string;
+  /** Called only after the server confirmed the answer is stored. */
+  onSaved: (nextPosition: number, done: boolean) => void;
 }) {
   const router = useRouter();
 
@@ -46,9 +46,31 @@ export function PairForm({
   const lastTickRef = useRef<number>(0);
   const isHiddenRef = useRef<boolean>(false);
   const answerChangesRef = useRef<number>(0);
+  const shownEpochRef = useRef<number>(0);
+  // One key per pair view: a retry of the same answer is recognised and not saved twice.
+  const submitIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    window.scrollTo(0, 0);
+    // When this pair first appeared (survives a reload of the same pair in this tab).
+    // The server derives shown_at from it, so showing a pair costs no database write.
+    const shownKey = `bp_shown_${displayOrder}`;
+    let shownEpoch = 0;
+    try {
+      shownEpoch = Number(window.sessionStorage.getItem(shownKey)) || 0;
+    } catch {
+      shownEpoch = 0;
+    }
+    if (!shownEpoch || shownEpoch > Date.now()) {
+      shownEpoch = Date.now();
+      try {
+        window.sessionStorage.setItem(shownKey, String(shownEpoch));
+      } catch {
+        // storage unavailable (private mode): fall back to this mount
+      }
+    }
+    shownEpochRef.current = shownEpoch;
+
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
 
     const now = performance.now();
     mountTimeRef.current = now;
@@ -124,11 +146,13 @@ export function PairForm({
     }
     lastTickRef.current = now;
 
+    let navigating = false;
     try {
       const res = await fetch("/api/response", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          submit_id: (submitIdRef.current ??= newSubmitId()),
           display_order: displayOrder,
           answers: {
             stars_A: starsA,
@@ -139,6 +163,7 @@ export function PairForm({
             familiar_with: familiarWith,
           },
           timing: {
+            ms_since_shown: Math.max(0, Date.now() - shownEpochRef.current),
             ms_to_first_answer: Math.round(firstAnswerMsRef.current ?? 0),
             active_ms: Math.round(activeMsRef.current),
             hidden_ms: Math.round(hiddenMsRef.current),
@@ -153,13 +178,19 @@ export function PairForm({
           next_position: number;
           done: boolean;
         };
-        router.replace(data.done ? "/final" : `/pair/${data.next_position}`);
-        router.refresh();
+        navigating = true;
+        try {
+          window.sessionStorage.removeItem(`bp_shown_${displayOrder}`);
+        } catch {
+          // ignore
+        }
+        onSaved(data.next_position, data.done);
         return;
       }
 
       const errData = (await res.json().catch(() => null)) as { error?: string } | null;
       if (errData?.error === "WRONG_POSITION" || errData?.error === "ALREADY_ANSWERED") {
+        navigating = true;
         window.location.reload();
         return;
       }
@@ -169,8 +200,8 @@ export function PairForm({
         errData?.error === "ALREADY_COMPLETE" ||
         errData?.error === "STUDY_CLOSED"
       ) {
+        navigating = true;
         router.replace("/");
-        router.refresh();
         return;
       }
 
@@ -178,7 +209,9 @@ export function PairForm({
     } catch {
       setSubmitError("Your answers could not be saved. Please try again.");
     } finally {
-      setSubmitting(false);
+      if (!navigating) {
+        setSubmitting(false);
+      }
     }
   }
 
@@ -187,11 +220,16 @@ export function PairForm({
     void submitResponse();
   }
 
-  const isPractice = displayOrder === 0 || pairType === "practice";
+  const isPractice = displayOrder === 0;
   const progressLabel = isPractice ? "Practice" : `Pair ${displayOrder} of 13`;
 
   return (
-    <form onSubmit={handleFormSubmit} style={{ display: "flex", flexDirection: "column", gap: "12px" }} noValidate>
+    <form
+      onSubmit={handleFormSubmit}
+      className="pair-content-area"
+      style={{ display: "flex", flexDirection: "column", gap: "12px" }}
+      noValidate
+    >
       <div className="study-form-column">
         <FormCard accentTop className="pair-status-card">
           <div>
@@ -316,8 +354,13 @@ export function PairForm({
         )}
 
         <div className="actions-bar">
-          <PrimaryButton type="submit" disabled={!allAnswered || submitting}>
-            {submitting ? "Submitting..." : "Submit"}
+          <PrimaryButton
+            type="submit"
+            disabled={!allAnswered || submitting}
+            loading={submitting}
+            loadingLabel="Saving..."
+          >
+            Submit
           </PrimaryButton>
           <ProgressBar
             current={isPractice ? 0 : displayOrder}

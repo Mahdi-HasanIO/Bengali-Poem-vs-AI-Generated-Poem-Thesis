@@ -53,6 +53,11 @@ async function assertNoHorizontalOverflow(page: Page) {
 }
 
 async function assertAxeClean(page: Page, label: string) {
+  // Measure contrast on the settled page, not halfway through the 150 ms fade-in
+  // of a newly shown pair (SPEC section 17, motion).
+  await page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== "running")
+  );
   const results = await new AxeBuilder({ page }).analyze();
   const severe = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical"

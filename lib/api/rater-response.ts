@@ -2,7 +2,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { IdHashConfigError, IdValidationError } from "@/lib/auth/idhash";
-import { StudyError, type StudyErrorCode } from "@/lib/db";
+import { ContentionError, StudyError, type StudyErrorCode } from "@/lib/db";
 import { AssignmentFailedError, type AssignmentType } from "@/lib/study/assign";
 import type { Consent } from "@/lib/data";
 
@@ -69,10 +69,24 @@ export function handleRouteError(err: unknown): NextResponse {
   if (err instanceof AssignmentFailedError) {
     return apiError(500, "ASSIGNMENT_FAILED", err.message);
   }
+  if (err instanceof ContentionError) {
+    // Safe to repeat: every write route is idempotent.
+    return apiError(
+      503,
+      "BUSY",
+      "Many people are starting at the same moment. Please try again in a few seconds."
+    );
+  }
   if (err instanceof ZodError) {
     return apiError(400, "INVALID_INPUT", err.issues.map((i) => i.message).join("; "));
   }
-  console.error("Unexpected rater route error:", err instanceof Error ? err.name : "UnknownError");
+  // Log only the error class and the numeric gRPC code (never messages: they could echo input).
+  const grpcCode = (err as { code?: unknown } | null)?.code;
+  console.error(
+    "Unexpected rater route error:",
+    err instanceof Error ? err.name : "UnknownError",
+    typeof grpcCode === "number" ? `code=${grpcCode}` : ""
+  );
   return NextResponse.json(
     { error: "INTERNAL_ERROR", message: "Unexpected server error." },
     { status: 500 }
@@ -164,7 +178,6 @@ export function serializePairResponse(input: {
   type: AssignmentType;
   poem_a: string;
   poem_b: string;
-  shown_at: string;
 }): NextResponse {
   return serializeRaterJson(
     {
@@ -172,7 +185,6 @@ export function serializePairResponse(input: {
       type: input.type,
       poem_a: input.poem_a,
       poem_b: input.poem_b,
-      shown_at: input.shown_at,
     },
     200
   );

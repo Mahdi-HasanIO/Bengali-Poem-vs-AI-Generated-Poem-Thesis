@@ -4,7 +4,7 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/auth/admin";
 import { adminError, handleAdminRouteError } from "@/lib/api/admin-response";
 import {
-  getStudyConfig,
+  getStudyConfigFresh,
   setStudyOpen,
   timestampToIso,
   writeAdminAudit,
@@ -18,7 +18,7 @@ const PatchSettingsSchema = z
   })
   .strict();
 
-function serializeConfig(config: Awaited<ReturnType<typeof getStudyConfig>>) {
+function serializeConfig(config: Awaited<ReturnType<typeof getStudyConfigFresh>>) {
   return {
     ...config,
     updated_at: timestampToIso(config.updated_at),
@@ -28,7 +28,7 @@ function serializeConfig(config: Awaited<ReturnType<typeof getStudyConfig>>) {
 export async function GET(request: NextRequest) {
   try {
     await requireAdmin(request);
-    const config = await getStudyConfig();
+    const config = await getStudyConfigFresh();
     return NextResponse.json({ config: serializeConfig(config) }, { status: 200 });
   } catch (err) {
     return handleAdminRouteError(err);

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { FormCard, PrimaryButton } from "@/components/form";
 import { ConfirmDialog } from "@/components/admin/ConfirmDialog";
+import { formatAdminDateTime } from "@/lib/format";
 
 interface AdminItem {
   email: string;
@@ -178,10 +179,10 @@ export function AdminsClient() {
                   <tr key={a.email}>
                     <td>{a.email}</td>
                     <td>Admin</td>
-                    <td>{a.added_at ? new Date(a.added_at).toLocaleString() : "—"}</td>
+                    <td>{formatAdminDateTime(a.added_at)}</td>
                     <td>
                       {a.last_login_at
-                        ? new Date(a.last_login_at).toLocaleString()
+                        ? formatAdminDateTime(a.last_login_at)
                         : "Never"}
                     </td>
                     <td>
